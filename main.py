@@ -1,7 +1,5 @@
 """AstrBot 天气工具入口。"""
 
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
 from astrbot import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools
@@ -24,13 +22,7 @@ class WeatherPlugin(Star):
         host = host.removeprefix("https://").removeprefix("http://").rstrip("/")
         if key and not host:
             logger.warning("天气插件需要同时配置和风 API Key 和专属域名。")
-        timezone = None
-        if zone := (config.get("timezone") or "").strip():
-            try:
-                timezone = ZoneInfo(zone)
-            except (ZoneInfoNotFoundError, ValueError):
-                logger.warning("天气插件无法使用时区 %s，采用 AstrBot 本机时区。", zone)
-        self.weather = WeatherService(key, host, timezone)
+        self.weather = WeatherService(key, host)
         self.cities = CityStore(StarTools.get_data_dir() / "user_cities.json")
 
     async def _query_text(self, event: AstrMessageEvent, city: str, kind: str, days: int = 7) -> str:

@@ -1,22 +1,15 @@
-"""城市定位、数据源调度、缓存与天气结果文本。"""
+"""城市定位、数据源调度与天气结果文本。"""
 
 import asyncio
 import logging
 import re
-import time
-from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime
 from itertools import combinations
-from zoneinfo import ZoneInfo
 
 from .providers import Providers, _iso_dt
 
 logger = logging.getLogger(__name__)
 
-CACHE_MAX_ENTRIES = 128
-RESULT_TTL = 600
-LOCATION_TTL = 21600
 CityInput = str | dict
 
 
@@ -62,25 +55,6 @@ _QUALIFIED_PREFIXES = tuple(
         key=len, reverse=True,
     )
 )
-
-
-class TTLCache:
-    def __init__(self, ttl: int):
-        self.ttl = ttl
-        self.entries = OrderedDict()
-
-    def get(self, key: tuple):
-        entry = self.entries.pop(key, None)
-        if entry is not None and time.monotonic() < entry[0]:
-            self.entries[key] = entry
-            return entry[1]
-        return None
-
-    def put(self, key: tuple, value) -> None:
-        self.entries[key] = (time.monotonic() + self.ttl, value)
-        self.entries.move_to_end(key)
-        if len(self.entries) > CACHE_MAX_ENTRIES:
-            self.entries.popitem(last=False)
 
 
 def _compact(place: str) -> str:
@@ -191,30 +165,12 @@ def _same_region(bound: dict, candidate: dict) -> bool:
     )
 
 
-def _city_identity(source: Source, location: dict) -> tuple:
-    if source.key == "cn":
-        return (location["station_id"],)
-    if location.get("source") == source.key and location.get("location_id"):
-        return (location["location_id"],)
-    return (location["lat"], location["lon"], _place_key(location["name"]))
-
-
 class WeatherService:
-    def __init__(self, qweather_key: str, qweather_host: str, timezone: ZoneInfo | None = None):
+    def __init__(self, qweather_key: str, qweather_host: str):
         self.providers = Providers(qweather_key, qweather_host)
         self.sources = SOURCES if qweather_key and qweather_host else SOURCES[1:]
-        self.timezone = timezone
-        self._locations = TTLCache(LOCATION_TTL)
-        self._results = TTLCache(RESULT_TTL)
-
-    def _now(self) -> datetime:
-        return datetime.now(self.timezone) if self.timezone else datetime.now().astimezone()
 
     async def _lookup(self, source: Source, city: str) -> list[dict]:
-        key = (source.key, city.casefold())
-        cached = self._locations.get(key)
-        if cached is not None:
-            return cached
         lookup = getattr(self.providers, source.lookup)
         candidates = await lookup(city)
         matches = _matching_places(city, candidates)
@@ -222,7 +178,6 @@ class WeatherService:
             locality = _lookup_locality(city)
             if locality and locality != city:
                 matches = _matching_places(city, await lookup(_place_key(locality) or locality))
-        self._locations.put(key, matches)
         return matches
 
     async def find_city(self, city: str) -> list[dict]:
@@ -251,7 +206,6 @@ class WeatherService:
     async def query(self, kind: str, city: CityInput, days: int = 7) -> dict:
         partial = None
         attempted = []
-        result_key = None
         target = city
         for source in self.sources:
             method = source.fetchers.get(kind)
@@ -263,14 +217,8 @@ class WeatherService:
                     location = await self._source_location(source, target)
                     if location is None:
                         continue
-                    if result_key is None:
+                    if isinstance(target, str):
                         target = location
-                        result_key = (
-                            source.key, kind, _city_identity(source, location), days if kind == "daily" else None,
-                        )
-                        cached = self._results.get(result_key)
-                        if cached is not None:
-                            return self._active_warnings(cached) if kind == "current" else cached
                     fetch = getattr(self.providers, method)
                     data = await fetch(location, days) if kind == "daily" else await fetch(location)
             except Exception as exc:
@@ -292,19 +240,7 @@ class WeatherService:
             data = partial
             if kind == "daily":
                 data = {**partial, "forecast_note": f"请求 {days} 天，该数据源目前提供 {len(partial['days'])} 天。"}
-        self._results.put(result_key, data)
-        return self._active_warnings(data) if kind == "current" else data
-
-    def _active_warnings(self, data: dict) -> dict:
-        now = self._now()
-        active = []
-        for warning in data.get("alarms") or []:
-            expire = _iso_dt(warning.get("expire_time"))
-            if expire is not None and expire.tzinfo is None:
-                expire = expire.replace(tzinfo=now.tzinfo)
-            if expire is None or expire.timestamp() > now.timestamp():
-                active.append(warning)
-        return {**data, "alarms": active}
+        return data
 
 
 class WeatherUnavailable(Exception):

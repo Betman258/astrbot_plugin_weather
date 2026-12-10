@@ -13,10 +13,5 @@
     "type": "string",
     "description": "全局默认城市。用户未指定城市也未设置个人城市时使用。",
     "default": ""
-  },
-  "timezone": {
-    "type": "string",
-    "description": "插件处理预警时间所用时区，例如 Asia/Shanghai。留空使用服务器本地时区。",
-    "default": ""
   }
 }

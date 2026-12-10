@@ -26,10 +26,7 @@
 | `qweather_api_key` | 和风天气 API Key，可选 |
 | `qweather_api_host` | 和风天气控制台分配的专属域名，与 Key 一起填写 |
 | `default_city` | 可选的全局默认城市 |
-| `timezone` | 预警时间所用时区，如 `Asia/Shanghai`。留空使用服务器本地时区 |
 
 数据按和风天气 v1、中国天气网、Open-Meteo 的顺序获取。和风天气需要同时配置 Key 和 Host。逐小时降水由和风天气或 Open-Meteo 提供。各数据源都无法提供实况时，工具会在有可用预报的情况下标明“仅有日预报”。预警如有失效时间和防御指南，会随结果显示。不同数据源可使用不同的 AQI 标准，Open-Meteo 提供 US AQI。
-
-查询结果缓存 10 分钟，城市定位缓存 6 小时，两种缓存各最多保留 128 条。每次返回实况时都会重新核对预警是否已过期。
 
 个人默认城市保存在 AstrBot 插件数据目录的 `user_cities.json`，按用户分别保存。从旧版升级后，请重新设置旧版记住的个人城市。插件只使用 Python 标准库和 AstrBot API。

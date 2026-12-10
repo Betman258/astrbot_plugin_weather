@@ -220,6 +220,11 @@ def _iso_dt(s: Any) -> datetime | None:
         return None
 
 
+def _alarm_expired(value: Any, now: datetime) -> bool:
+    expiry = _iso_dt(value)
+    return expiry is not None and expiry.timestamp() <= now.timestamp()
+
+
 def _alarm_time_text(s: Any) -> str:
     dt = _iso_dt(s)
     return dt.isoformat(sep=" ", timespec="minutes") if dt else str(s or "")
@@ -448,11 +453,14 @@ class Providers:
                 data["days"].append(item)
 
         active_alerts = (alerts.get("alerts") or []) if isinstance(alerts, dict) else []
+        now = datetime.now().astimezone()
         for a in active_alerts:
             mtype = str((a.get("messageType") or {}).get("code") or "").lower()
             if mtype == "cancel":
                 continue
             expire_time = a.get("expireTime") or a.get("expire_time")
+            if _alarm_expired(expire_time, now):
+                continue
             data["alarms"].append(
                 {
                     "title": a.get("headline") or "气象预警",
@@ -749,6 +757,7 @@ class Providers:
     @staticmethod
     def _cn_alarms(alarms: list[dict[str, Any]]) -> list[dict[str, Any]]:
         result = []
+        now = datetime.now().astimezone()
         for alarm in alarms:
             if str(alarm.get("messageType") or "").lower() == "cancel":
                 continue
@@ -756,6 +765,8 @@ class Providers:
             if not title:
                 title = f"{alarm.get('w1', '')}发布{alarm.get('w5', '')}{alarm.get('w7', '')}色预警"
             expire_time = alarm.get("expireTime") or alarm.get("expire_time")
+            if _alarm_expired(expire_time, now):
+                continue
             result.append(
                 {
                     "title": title,

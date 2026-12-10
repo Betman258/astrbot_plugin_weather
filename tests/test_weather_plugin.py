@@ -201,18 +201,6 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[0] for call in lookup.await_args_list], ["北京朝阳", "朝阳"])
         self.assertIn("朝阳区", answer)
 
-    async def test_bound_city_and_direct_input_share_weather_cache(self):
-        with (
-            patch.object(providers.Providers, "_cn_lookup", return_value=[cn_location("深圳", "广东")]),
-            patch.object(providers, "_aget_bytes", return_value=cn_index(current={"temp": "22"})) as request,
-        ):
-            await self.plugin.set_user_city(self.user_a, city="深圳")
-            explicit = await self.plugin.get_weather(self.user_a, city="深圳")
-            bound = await self.plugin.get_weather(self.user_a)
-        self.assertEqual(explicit, bound)
-        self.assertIn("22", bound)
-        request.assert_awaited_once()
-
     async def test_qualified_district_retains_first_character_of_name(self):
         location = cn_location("市中区", "山东省济南市")
 
@@ -243,23 +231,6 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("仅有日预报", answer)
         wrong_city.assert_not_awaited()
 
-    async def test_warning_expires_while_weather_data_remains_cached(self):
-        first = datetime(2026, 12, 10, 12, tzinfo=timezone(timedelta(hours=8)))
-        expire_time = "2026-12-10T04:01:00Z"
-        active = {"title": "大风蓝色预警", "text": "预计阵风七级。", "expireTime": expire_time}
-        response = cn_index(current={"temp": "21"}, alerts=[active])
-        with (
-            patch.object(providers.Providers, "_cn_lookup", return_value=[cn_location("朝阳", "北京")]),
-            patch.object(providers, "_aget_bytes", return_value=response) as request,
-            patch.object(self.plugin.weather, "_now", return_value=first) as now,
-        ):
-            self.assertIn("大风蓝色预警", await self.plugin.get_weather(self.user_a, city="朝阳"))
-            active_data = await self.plugin.weather.query("current", "朝阳")
-            self.assertEqual(active_data["alarms"][0]["expire_time"], expire_time)
-            now.return_value = first + timedelta(minutes=1)
-            self.assertNotIn("大风蓝色预警", await self.plugin.get_weather(self.user_a, city="朝阳"))
-        request.assert_awaited_once()
-
     async def test_qweather_current_keeps_warning_details_and_skips_air_request(self):
         plugin = main.WeatherPlugin(object(), {
             "qweather_api_key": "test-key", "qweather_api_host": "test.invalid",
@@ -284,17 +255,16 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(providers.Providers, "_qw_lookup", return_value=[location]),
             patch.object(providers, "_aget_json", side_effect=respond),
-            patch.object(plugin.weather, "_now", return_value=datetime(2026, 12, 10, 4, tzinfo=timezone.utc)),
+            patch.object(providers, "datetime", wraps=datetime) as clock,
         ):
+            clock.now.return_value = datetime(2026, 12, 10, 4, tzinfo=timezone.utc)
             answer = await plugin.get_weather(self.user_a, city="北京")
-            active_data = await plugin.weather.query("current", "北京")
         self.assertEqual(len(calls), 3)
         daily_params = next(params for url, params in calls if "/weather/v1/daily/" in url)
         self.assertEqual(str(daily_params["days"]), "3")
         self.assertIn("大风蓝色预警", answer)
         self.assertIn("12:30", answer)
         self.assertIn("关好门窗。", answer)
-        self.assertEqual(active_data["alarms"][0]["expire_time"], expires)
 
     async def test_forecast_only_cn_yields_to_open_meteo_current(self):
         with (
@@ -309,8 +279,8 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         ):
             answer = await self.plugin.get_weather(self.user_a, city="伦敦")
             self.assertEqual(answer, await self.plugin.get_weather(self.user_a, city="伦敦"))
-        cn_request.assert_awaited_once()
-        om_request.assert_awaited_once()
+        self.assertEqual(cn_request.await_count, 2)
+        self.assertEqual(om_request.await_count, 2)
         self.assertEqual(om_request.await_args.args[0], providers.OM_FORECAST_URL)
         self.assertIn("Open-Meteo", answer)
         self.assertIn("19", answer)
