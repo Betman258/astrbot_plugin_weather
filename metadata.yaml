@@ -1,8 +1,8 @@
 name: astrbot_plugin_weather
 display_name: 天气查询
-desc: 天气查询插件：实时天气 / 7 天预报 / 空气质量 / 气象预警（含防御指南）/ 小时降水 / 多城对比 / 定时推送（绑定城市 + 订阅，可仅工作日），含出行建议、日出日落、昨日对比、拼音搜索、图片卡片与 AI 工具调用（中国天气网零Key / 和风天气 v1 / Open-Meteo 多数据源自动切换）
-short_desc: 天气查询（/天气、/预报、/预警、/绑定、/订阅，支持拼音，AI 可自动调用）
-help: 发送 /天气 城市（支持拼音如 beijing）查询；/预报 7 天预报；/空气质量、/预警、/降雨、/对比；/绑定 城市、/订阅 [城市] [时间] [工作日] 开启推送；/设置 查看运行状态；或直接问 AI "北京天气怎么样"
-version: 2.2.0
+desc: 注册三个 AI 工具。get_weather 查询实况、预警、日预报和逐小时降水，get_air_quality 查询空气质量，set_user_city 设置或清除个人默认城市。
+short_desc: AI 天气查询与个人城市记忆
+help: 可直接对 AI 说“北京今天天气怎么样”或“以后查天气默认用杭州”。
+version: 2.3.0
 author: xiaowan138
 repo: https://github.com/xiaowan138/astrbot_plugin_weather
