@@ -351,14 +351,22 @@ def _rain_text(data: dict) -> list[str]:
     if first and last and first.date() != last.date():
         dates += f" 至 {last.date().isoformat()}"
     zone = data.get("timezone") or (first.strftime("UTC%z") if first and first.tzinfo else "时区未知")
-    lines = [f"{_place(data)} · 未来 24 小时逐小时降水 · {dates}（{zone}）"]
+    lines = [f"{_place(data)} · 未来 24 小时逐小时天气 · {dates}（{zone}）"]
+    if summary := data.get("minutely_summary"):
+        lines.append(f"未来2小时：{summary}")
     for entry in entries:
         stamp = _iso_dt(entry["time"])
         clock = stamp.strftime("%m-%d %H:%M") if stamp else entry["time"]
-        fields = [clock, entry.get("text"), entry.get("pop")]
+        fields = [clock]
+        if entry.get("temp") not in (None, ""):
+            fields.append(f"{entry['temp']}°C")
+        if entry.get("text"):
+            fields.append(entry["text"])
+        if entry.get("pop"):
+            fields.append(f"降水{entry['pop']}")
         if entry.get("mm") not in (None, ""):
-            fields.append(f"{entry['mm']} mm")
-        lines.append(" ".join(filter(None, fields)))
+            fields.append(f"{entry['mm']}mm")
+        lines.append(" ".join(fields))
     return lines
 
 

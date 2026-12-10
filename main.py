@@ -54,15 +54,17 @@ class WeatherPlugin(Star):
 
     @filter.llm_tool(name="get_weather")
     async def get_weather(self, event: AstrMessageEvent, city: str = "", view: str = "current", days: int = 7) -> str:
-        """查询实时天气、日预报或未来 24 小时逐小时降水。
+        """查询实时天气、日预报或未来 24 小时逐小时天气。
 
         Args:
-            city(string): 城市或地区。留空时优先使用个人默认城市，其次使用全局默认城市。
-            view(string): current 返回实况、三天趋势和生效预警，daily 返回日预报，hourly_rain 返回逐小时降水。默认 current。
+            city(string): 城市或区县名称；若用户提到街道、地铁站或地标，请先换算为对应的市或区县。留空时优先使用个人默认城市，其次使用全局默认城市。
+            view(string): current 返回实况、三天趋势和生效预警，daily 返回日预报，hourly_rain（别名 hourly）返回未来 24 小时逐小时温度、天气和降水趋势，配置和风时附带可用的未来 2 小时分钟级降水摘要。默认 current。
             days(number): daily 的预报天数，3 至 10 的整数，默认 7。
         """
+        if view == "hourly":
+            view = "hourly_rain"
         if view not in ("current", "daily", "hourly_rain"):
-            return "请选择 current（实时天气）、daily（日预报）或 hourly_rain（逐小时降水）。"
+            return "请选择 current（实时天气）、daily（日预报）或 hourly_rain（逐小时天气）。"
         if view == "daily":
             try:
                 count = int(days)
@@ -78,17 +80,17 @@ class WeatherPlugin(Star):
         """查询空气质量指数和数据源提供的污染物、等级与指引。
 
         Args:
-            city(string): 城市或地区。留空时优先使用个人默认城市，其次使用全局默认城市。
+            city(string): 城市或区县名称；若用户提到街道、地铁站或地标，请先换算为对应的市或区县。留空时优先使用个人默认城市，其次使用全局默认城市。
         """
         return await self._query_text(event, city, "air")
 
     @filter.llm_tool(name="set_user_city")
     async def set_user_city(self, event: AstrMessageEvent, action: str = "set", city: str = "") -> str:
-        """按用户要求设置或清除其个人默认天气城市。
+        """设置或清除用户的个人默认天气城市。当用户明确要求记住/修改，或首次表明、回答自己常住地时可调用保存；仅临时查询外地天气时不要覆盖个人默认城市。
 
         Args:
-            action(string): set 用于设置，clear 用于明确清除。默认 set。
-            city(string): 设置时提供城市名称。出现多个候选时，请先向用户确认省市。
+            action(string): set 用于设置，clear 仅在用户明确要求清除时使用。默认 set。
+            city(string): 设置时提供城市或区县名称；若用户提到街道、地铁站或地标，请先换算为对应的市或区县。出现多个候选时，请先向用户确认省市。
         """
         try:
             user_key = _user_key(event)

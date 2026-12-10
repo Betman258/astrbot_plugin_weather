@@ -572,12 +572,31 @@ class Providers:
         detail["place"] = loc.get("place") or loc.get("name", "")
         return detail
 
+    async def _qw_minutely(self, loc: dict[str, Any]) -> str:
+        try:
+            data = await self._qw_get(
+                "/v7/minutely/5m",
+                {"location": f"{loc['lon']},{loc['lat']}", "lang": "zh"},
+            )
+            summary = data.get("summary")
+            if str(data.get("code")) == "200" and isinstance(summary, str):
+                return summary.strip()
+        except Exception:
+            pass
+        return ""
+
     async def _qw_rain(self, loc: dict[str, Any]) -> dict[str, Any]:
         lat, lon = loc["lat"], loc["lon"]
-        h = await self._qw_get(
-            f"/weather/v1/hourly/{lat}/{lon}",
-            {"hours": "24", "lang": "zh", "localTime": "true"},
+        h, summary = await asyncio.gather(
+            self._qw_get(
+                f"/weather/v1/hourly/{lat}/{lon}",
+                {"hours": "24", "lang": "zh", "localTime": "true"},
+            ),
+            self._qw_minutely(loc),
+            return_exceptions=True,
         )
+        if isinstance(h, BaseException):
+            raise h
         hours = h.get("hours") or []
         if not hours:
             raise RuntimeError("和风天气未返回小时预报数据")
@@ -591,6 +610,7 @@ class Providers:
             entries.append(
                 {
                     "time": item.get("forecastTime") or "",
+                    "temp": _num((item.get("temperature") or {}).get("value")),
                     "text": cond_text or ptype,
                     "pop": _pct_from_frac(prob),
                     "mm": _num(amount),
@@ -602,6 +622,7 @@ class Providers:
             "timezone": _time_zone(entries[0]["time"]) or loc.get("timezone", ""),
             "entries": entries,
             "source": "和风天气",
+            **({"minutely_summary": summary} if isinstance(summary, str) and summary else {}),
         }
 
     # ---------------- 数据源 2：中国天气网（零 Key，国内直连） ----------------
@@ -979,7 +1000,7 @@ class Providers:
             {
                 "latitude": loc["lat"],
                 "longitude": loc["lon"],
-                "hourly": "precipitation,precipitation_probability,weather_code",
+                "hourly": "precipitation,precipitation_probability,weather_code,temperature_2m",
                 "forecast_hours": 24,
                 "timezone": "auto",
             },
@@ -991,11 +1012,13 @@ class Providers:
         mms = hourly.get("precipitation") or []
         pops = hourly.get("precipitation_probability") or []
         codes = hourly.get("weather_code") or []
+        temps = hourly.get("temperature_2m") or []
         entries = []
         for i, time in enumerate(times[:24]):
             entries.append(
                 {
                     "time": str(time),
+                    "temp": _num(temps[i] if i < len(temps) else None),
                     "text": WMO_CODES.get(codes[i], "") if i < len(codes) else "",
                     "pop": _pct(pops[i] if i < len(pops) else None),
                     "mm": _num(mms[i] if i < len(mms) else None),
