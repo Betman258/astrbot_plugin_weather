@@ -1,6 +1,6 @@
 name: astrbot_plugin_weather
 display_name: 天气查询
-desc: 注册三个 AI 工具。get_weather 查询实况、预警、日预报和逐小时降水，get_air_quality 查询空气质量，set_user_city 设置或清除个人默认城市。
+desc: 注册两个 AI 工具。get_weather 查询实况、预警、日预报、逐小时天气和空气质量，set_user_city 设置或清除个人默认城市。
 short_desc: AI 天气查询与个人城市记忆
 help: 可直接对 AI 说“北京今天天气怎么样”或“以后查天气默认用杭州”。
 version: 2.3.0

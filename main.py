@@ -54,17 +54,17 @@ class WeatherPlugin(Star):
 
     @filter.llm_tool(name="get_weather")
     async def get_weather(self, event: AstrMessageEvent, city: str = "", view: str = "current", days: int = 7) -> str:
-        """查询实时天气、日预报或未来 24 小时逐小时天气。
+        """查询实时天气、日预报、逐小时天气或空气质量。
 
         Args:
             city(string): 城市或区县名称；若用户提到街道、地铁站或地标，请先换算为对应的市或区县。留空时优先使用个人默认城市，其次使用全局默认城市。
-            view(string): current 返回实况、三天趋势和生效预警，daily 返回日预报，hourly_rain（别名 hourly）返回未来 24 小时逐小时温度、天气和降水趋势，配置和风时附带可用的未来 2 小时分钟级降水摘要。默认 current。
+            view(string): current（默认）返回实况、三天趋势和生效预警；daily 返回 3 至 10 天日预报；hourly 返回未来 24 小时逐小时温度、天气和降水，配置和风时附带可用的未来 2 小时分钟级降雨摘要；air 返回空气质量指数和数据源提供的污染物、等级与指引。
             days(number): daily 的预报天数，3 至 10 的整数，默认 7。
         """
         if view == "hourly":
             view = "hourly_rain"
-        if view not in ("current", "daily", "hourly_rain"):
-            return "请选择 current（实时天气）、daily（日预报）或 hourly_rain（逐小时天气）。"
+        if view not in ("current", "daily", "hourly_rain", "air"):
+            return "请选择 current（实时天气）、daily（日预报）、hourly（逐小时天气）或 air（空气质量）。"
         if view == "daily":
             try:
                 count = int(days)
@@ -74,15 +74,6 @@ class WeatherPlugin(Star):
                 return "请提供 3 至 10 之间的整数作为预报天数。"
             return await self._query_text(event, city, view, count)
         return await self._query_text(event, city, view)
-
-    @filter.llm_tool(name="get_air_quality")
-    async def get_air_quality(self, event: AstrMessageEvent, city: str = "") -> str:
-        """查询空气质量指数和数据源提供的污染物、等级与指引。
-
-        Args:
-            city(string): 城市或区县名称；若用户提到街道、地铁站或地标，请先换算为对应的市或区县。留空时优先使用个人默认城市，其次使用全局默认城市。
-        """
-        return await self._query_text(event, city, "air")
 
     @filter.llm_tool(name="set_user_city")
     async def set_user_city(self, event: AstrMessageEvent, action: str = "set", city: str = "") -> str:

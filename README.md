@@ -1,6 +1,6 @@
 # AstrBot 天气查询
 
-为 AstrBot 提供 3 个 AI 工具，注册 0 条聊天命令。在对话中直接提问即可，工具把查询结果以纯文本交给 AI。
+为 AstrBot 提供 2 个 AI 工具，注册 0 条聊天命令。在对话中直接提问即可，工具把查询结果以纯文本交给 AI。
 
 ## 使用方法
 
@@ -10,8 +10,8 @@
 | --- | --- |
 | 北京今天天气怎么样，有预警吗？ | `get_weather(view="current")`，实况、三天趋势和生效预警 |
 | 杭州未来十天天气怎么样？ | `get_weather(view="daily", days=10)`，支持 3 至 10 天，默认 7 天 |
-| 广州接下来 24 小时什么时候下雨？ | `get_weather(view="hourly_rain")`，逐小时降水，首行标明日期与时区 |
-| 石家庄今天空气质量怎么样？ | `get_air_quality`，显示 AQI 和数据源提供的标准、污染物、等级与指引 |
+| 广州接下来 24 小时什么时候下雨？ | `get_weather(view="hourly")`，逐小时温度、天气和降水，首行标明日期与时区 |
+| 石家庄今天空气质量怎么样？ | `get_weather(view="air")`，显示 AQI 和数据源提供的标准、污染物、等级与指引 |
 | 以后查天气默认用杭州 | `set_user_city(action="set", city="杭州")` |
 | 清除我的默认天气城市 | `set_user_city(action="clear")` |
 

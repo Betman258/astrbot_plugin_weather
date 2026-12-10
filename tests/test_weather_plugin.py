@@ -109,8 +109,8 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         self.user_a = Event("user-a")
         self.user_b = Event("user-b")
 
-    async def test_registers_three_coroutine_tools_and_no_commands(self):
-        names = {"get_weather", "get_air_quality", "set_user_city"}
+    async def test_registers_two_coroutine_tools_and_no_commands(self):
+        names = {"get_weather", "set_user_city"}
         self.assertEqual(set(registered_tools["llm_tool"]), names)
         self.assertEqual(registered_tools["command"], {})
         for name in names:
@@ -327,7 +327,7 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
             patch.object(providers.Providers, "_om_lookup", return_value=[om_location("伦敦")]),
             patch.object(providers, "_aget_json", return_value=response),
         ):
-            answer = await self.plugin.get_air_quality(self.user_a, city="伦敦")
+            answer = await self.plugin.get_weather(self.user_a, city="伦敦", view="air")
         self.assertIn("US", answer)
         self.assertIn("170", answer)
         self.assertIn("PM2.5", answer)
