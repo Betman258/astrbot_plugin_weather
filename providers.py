@@ -381,7 +381,6 @@ class Providers:
                         "admin2": adm2,
                         "country": country,
                         "timezone": loc.get("tz") or "",
-                        "location_id": str(loc.get("id") or ""),
                         "lat": round(float(loc["lat"]), 2),
                         "lon": round(float(loc["lon"]), 2),
                     }
@@ -419,7 +418,7 @@ class Providers:
             wind_txt = f"{wind_dir}风 {wind_scale} 级" if wind_dir else f"{wind_scale} 级"
         precip = current.get("precipitation") or {}
         observed_at = (
-            current.get("obsTime") or current.get("observationTime")
+            current.get("validTime") or current.get("obsTime") or current.get("observationTime")
             or current.get("updateTime") or current.get("time") or ""
         )
 
@@ -836,7 +835,6 @@ class Providers:
                         "admin3": loc.get("admin3") or "",
                         "country": loc.get("country") or "",
                         "timezone": loc.get("timezone") or "",
-                        "location_id": str(loc.get("id") or ""),
                         "lat": round(float(loc["latitude"]), 2),
                         "lon": round(float(loc["longitude"]), 2),
                     }

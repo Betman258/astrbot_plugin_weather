@@ -12,6 +12,18 @@ def _clean_city(city: str) -> str:
     return (city or "").strip().strip("'\"“”‘’").strip()
 
 
+def _user_key(event: AstrMessageEvent) -> str | None:
+    sender = str(event.get_sender_id() or "").strip()
+    if not sender:
+        return None
+    platform = str(
+        getattr(event, "get_platform_id", lambda: "")()
+        or getattr(event, "get_platform_name", lambda: "")()
+        or ""
+    ).strip()
+    return f"{platform}:{sender}" if platform else sender
+
+
 class WeatherPlugin(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context, config)
@@ -27,7 +39,10 @@ class WeatherPlugin(Star):
 
     async def _query_text(self, event: AstrMessageEvent, city: str, kind: str, days: int = 7) -> str:
         try:
-            location = _clean_city(city) or await self.cities.get(str(event.get_sender_id())) or self.default_city
+            location = _clean_city(city)
+            if not location and (user_key := _user_key(event)) is not None:
+                location = await self.cities.get(user_key)
+            location = location or self.default_city
             if not location:
                 return "还没有可用的默认天气城市，请询问用户想查询哪个城市。"
             return format_result(kind, await self.weather.query(kind, location, days))
@@ -75,10 +90,12 @@ class WeatherPlugin(Star):
             action(string): set 用于设置，clear 用于明确清除。默认 set。
             city(string): 设置时提供城市名称。出现多个候选时，请先向用户确认省市。
         """
-        sender = str(event.get_sender_id())
         try:
+            user_key = _user_key(event)
+            if user_key is None:
+                return "无法识别当前用户，无法保存或清除默认城市"
             if action == "clear":
-                await self.cities.clear(sender)
+                await self.cities.clear(user_key)
                 return "已清除你的个人默认天气城市。"
             if action != "set":
                 return "请选择 set（设置）或 clear（清除）。"
@@ -92,8 +109,10 @@ class WeatherPlugin(Star):
                 names = "\n".join(f"- {loc.get('display') or loc['name']}" for loc in candidates[:8])
                 return f"“{city}”有多个候选城市，请向用户确认省市后再调用：\n{names}"
             location = candidates[0]
-            await self.cities.set(sender, location)
+            await self.cities.set(user_key, location)
             return f"已将你的默认天气城市设为{location.get('display') or location['name']}。"
+        except WeatherUnavailable as exc:
+            return str(exc)
         except Exception:
             logger.exception("天气插件无法更新个人默认城市")
             return "更新个人默认天气城市失败，请稍后重试。"

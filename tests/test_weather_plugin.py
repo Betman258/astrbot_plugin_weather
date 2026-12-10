@@ -270,7 +270,9 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(providers.Providers, "_cn_lookup", return_value=[cn_location("伦敦", "英国")]),
             patch.object(providers.Providers, "_om_lookup", return_value=[om_location("伦敦", "英国")]),
-            patch.object(providers, "_aget_bytes", return_value=cn_index()) as cn_request,
+            patch.object(
+                providers, "_aget_bytes", return_value=cn_index(alerts=({"title": "大风蓝色预警"},)),
+            ) as cn_request,
             patch.object(
                 providers,
                 "_aget_json",
@@ -284,6 +286,7 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(om_request.await_args.args[0], providers.OM_FORECAST_URL)
         self.assertIn("Open-Meteo", answer)
         self.assertIn("19", answer)
+        self.assertIn("大风蓝色预警", answer)
         self.assertNotIn("仅有日预报", answer)
 
     async def test_marks_forecast_only_when_no_source_has_current_data(self):

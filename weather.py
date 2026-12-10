@@ -181,14 +181,18 @@ class WeatherService:
         return matches
 
     async def find_city(self, city: str) -> list[dict]:
+        lookup_succeeded = False
         for source in self.sources:
             try:
                 async with asyncio.timeout(source.timeout):
                     candidates = await self._lookup(source, city)
+                lookup_succeeded = True
                 if candidates:
                     return candidates
             except Exception as exc:
                 logger.debug("天气插件 %s 定位失败（%s）", source.name, type(exc).__name__)
+        if not lookup_succeeded:
+            raise WeatherUnavailable("天气定位服务暂时不可用，请稍后重试。")
         return []
 
     async def _source_location(self, source: Source, city: CityInput) -> dict | None:
@@ -205,6 +209,7 @@ class WeatherService:
 
     async def query(self, kind: str, city: CityInput, days: int = 7) -> dict:
         partial = None
+        fallback_alarms = []
         attempted = []
         target = city
         for source in self.sources:
@@ -230,6 +235,9 @@ class WeatherService:
                 if partial is None or len(data["days"]) > len(partial["days"]):
                     partial = data
             elif kind == "current" and data.get("has_realtime") is False:
+                for alarm in data.get("alarms") or []:
+                    if alarm not in fallback_alarms:
+                        fallback_alarms.append(alarm)
                 if partial is None and (data.get("today") or data.get("days")):
                     partial = data
             else:
@@ -240,6 +248,8 @@ class WeatherService:
             data = partial
             if kind == "daily":
                 data = {**partial, "forecast_note": f"请求 {days} 天，该数据源目前提供 {len(partial['days'])} 天。"}
+        if fallback_alarms and not data.get("alarms"):
+            data = {**data, "alarms": fallback_alarms}
         return data
 
 
