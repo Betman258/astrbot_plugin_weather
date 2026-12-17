@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .providers import Providers, _iso_dt
+from .providers import Providers, _iso_dt, _md_of
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +208,39 @@ class WeatherService:
         candidates = [loc for loc in await self._lookup(source, city["name"], region) if _same_region(city, loc)]
         return candidates[0] if len(candidates) == 1 else None
 
+    async def _supplement_sun(
+        self, kind: str, data: dict, target: dict, region: str, deadline: float,
+    ) -> None:
+        days = data.get("days") or []
+        # Current forecasts keep today's slot even if today's forecast is absent.
+        entries = [data.get("today"), *days] if kind == "current" else days
+        missing = [(i, day) for i, day in enumerate(entries) if day and not day.get("sun")]
+        if not missing:
+            return
+
+        now = asyncio.get_running_loop().time()
+        if now >= deadline:
+            return
+        try:
+            async with asyncio.timeout_at(min(deadline, now + 4.0)):
+                source = next(source for source in self.sources if source.key == "om")
+                location = await self._source_location(source, target, region)
+                if location is None:
+                    return
+                forecast = await source.fetchers["daily"](location, len(entries))
+                sun_days = forecast.get("days") or []
+                sun_by_date = {day["date"]: day["sun"] for day in sun_days if day.get("date") and day.get("sun")}
+                for i, day in missing:
+                    date = _md_of(day.get("date") or "").replace("-", "/")
+                    if date:
+                        sun = sun_by_date.get(date)
+                    else:
+                        sun = sun_days[i].get("sun") if i < len(sun_days) else None
+                    if sun:
+                        day["sun"] = sun
+        except Exception as exc:
+            logger.debug("天气插件补充日出日落失败（%s）", type(exc).__name__)
+
     async def query(self, kind: str, city: CityInput, days: int = 7, region: str = "") -> dict:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + QUERY_TIMEOUT
@@ -286,6 +319,8 @@ class WeatherService:
                 raise _city_not_found(str(city))
             else:
                 raise WeatherUnavailable(f"暂时查不到数据（已尝试{'、'.join(attempted)}），请稍后重试。")
+        if target is not None and kind in ("current", "daily"):
+            await self._supplement_sun(kind, data, target, region, deadline)
         return {**data, "alarms": list(alarms.values())} if alarms else data
 
 

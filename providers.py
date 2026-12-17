@@ -862,7 +862,10 @@ class Providers:
         return out
 
     async def _om_fetch(self, loc: dict[str, Any], days: int, *, current: bool = False) -> dict:
-        daily = "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+        daily = (
+            "weather_code,temperature_2m_max,temperature_2m_min,"
+            "precipitation_probability_max,sunrise,sunset"
+        )
         params = {
             "latitude": loc["lat"],
             "longitude": loc["lon"],
@@ -871,7 +874,6 @@ class Providers:
             "daily": daily,
         }
         if current:
-            params["daily"] += ",sunrise,sunset"
             params["current"] = (
                 "temperature_2m,relative_humidity_2m,apparent_temperature,"
                 "weather_code,wind_speed_10m,wind_direction_10m,pressure_msl,precipitation"

@@ -323,6 +323,81 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("仅有日预报", answer)
         self.assertIn("中国天气网", answer)
 
+    async def test_china_weather_supplements_and_formats_sun(self):
+        city = cn_location("杭州", "浙江")
+        dates = ["2026-12-30", "2026-12-31", "2027-01-01"]
+        china = {
+            "sk": {"temp": "21"}, "dz": {}, "zs": {}, "alarms": [],
+            "fc": [{"fa": "00", "fi": day} for day in dates],
+        }
+        meteo = {"daily": {
+            "time": dates,
+            "sunrise": [f"{day}T07:0{i}" for i, day in enumerate(dates)],
+            "sunset": [f"{day}T17:0{i}" for i, day in enumerate(dates)],
+        }}
+        for kind in ("current", "daily"):
+            with (
+                self.subTest(kind=kind),
+                patch.object(providers.Providers, "_cn_index", return_value=china),
+                patch.object(providers.Providers, "_om_lookup", return_value=[om_location("杭州", "浙江")]),
+                patch.object(providers, "_aget_json", return_value=meteo) as request,
+            ):
+                data = await self.plugin.weather.query(kind, city, days=3)
+                result = weather.format_result(kind, data)
+                self.assertIn("数据来源：中国天气网", result)
+                for i, display_date in enumerate(dates):
+                    line = next(line for line in result.splitlines() if display_date in line)
+                    self.assertIn(f"日出 07:0{i} · 日落 17:0{i}", line)
+                self.assertEqual(request.await_count, 1)
+                params = request.await_args.args[1]
+                self.assertEqual(params["forecast_days"], 3)
+                self.assertIn("sunrise,sunset", params["daily"])
+
+    async def test_sun_supplement_keeps_existing_values_and_forecast_slots(self):
+        city = cn_location("杭州", "浙江")
+        sun = [{"date": "12/30", "sun": "日出 07:00"}, {"date": "12/31", "sun": "日出 07:01"}]
+        for primary, expected_days, expected_sun in (
+            ({"today": {"label": "今日"}}, 1, "日出 07:00"),
+            ({"days": [{"label": "明天"}]}, 2, "日出 07:01"),
+            ({"today": {"sun": "已有"}, "days": [{"date": "12/30"}]}, 2, "日出 07:00"),
+        ):
+            with (
+                self.subTest(primary=primary),
+                patch.object(providers.Providers, "_cn_realtime", return_value=primary),
+                patch.object(providers.Providers, "_om_lookup", return_value=[om_location("杭州", "浙江")]),
+                patch.object(providers.Providers, "_om_forecast", return_value={"days": sun}) as fetch,
+            ):
+                result = await self.plugin.weather.query("current", city)
+                self.assertEqual(fetch.await_args.args[1], expected_days)
+                day = (result.get("days") or [result["today"]])[0]
+                self.assertEqual(day["sun"], expected_sun)
+                if expected_days == 2 and "today" in result:
+                    self.assertEqual(result["today"]["sun"], "已有")
+
+    async def test_sun_supplement_failures_keep_china_weather(self):
+        async def stalled(*_):
+            await asyncio.Event().wait()
+
+        city = cn_location("杭州", "浙江")
+        for name, region, side_effect in (
+            ("failure", "浙江", RuntimeError("unavailable")),
+            ("timeout", "浙江", stalled),
+            ("other region", "广东", None),
+        ):
+            with (
+                self.subTest(name=name),
+                patch.object(weather, "QUERY_TIMEOUT", 0.06),
+                patch.object(providers, "_aget_bytes", return_value=cn_index(current={"temp": "21"})),
+                patch.object(providers.Providers, "_om_lookup", return_value=[om_location("杭州", region)]),
+                patch.object(providers.Providers, "_om_forecast", side_effect=side_effect) as fetch,
+            ):
+                data = await self.plugin.weather.query("current", city)
+                result = weather.format_result("current", data)
+                self.assertIn("温度：21°C", result)
+                self.assertIn("数据来源：中国天气网", result)
+                self.assertNotIn("日出", result)
+                self.assertEqual(fetch.await_count, int(side_effect is not None))
+
     async def test_open_meteo_requests_and_returns_ten_forecast_days(self):
         start = date(2026, 12, 10)
         dates = [(start + timedelta(days=i)).isoformat() for i in range(10)]
@@ -333,6 +408,8 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
                 "temperature_2m_min": [12] * 10,
                 "temperature_2m_max": [21] * 10,
                 "precipitation_probability_max": [0] * 10,
+                "sunrise": [f"{day}T07:00" for day in dates],
+                "sunset": [f"{day}T17:00" for day in dates],
             },
         }
         with (
@@ -342,7 +419,9 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         ):
             answer = await self.plugin.get_weather(self.user_a, city="伦敦", view="daily", days=10)
         self.assertEqual(request.await_args.args[1]["forecast_days"], 10)
+        self.assertEqual(request.await_count, 1)
         self.assertEqual(sum("12～21°C" in line for line in answer.splitlines()), 10)
+        self.assertEqual(answer.count("日出 07:00 · 日落 17:00"), 10)
 
     async def test_open_meteo_uses_us_aqi_without_chinese_category_or_local_advice(self):
         response = {"current": {"time": "2026-12-10T04:00", "us_aqi": 170, "pm2_5": 12}}
