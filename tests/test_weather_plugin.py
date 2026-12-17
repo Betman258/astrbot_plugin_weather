@@ -326,9 +326,10 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
     async def test_china_weather_supplements_and_formats_sun(self):
         city = cn_location("杭州", "浙江")
         dates = ["2026-12-30", "2026-12-31", "2027-01-01"]
+        china_dates = ["2026-12-30", "12/31", ""]
         china = {
             "sk": {"temp": "21"}, "dz": {}, "zs": {}, "alarms": [],
-            "fc": [{"fa": "00", "fi": day} for day in dates],
+            "fc": [{"fa": "00", "fi": day} for day in china_dates],
         }
         meteo = {"daily": {
             "time": dates,
@@ -341,17 +342,57 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(providers.Providers, "_cn_index", return_value=china),
                 patch.object(providers.Providers, "_om_lookup", return_value=[om_location("杭州", "浙江")]),
                 patch.object(providers, "_aget_json", return_value=meteo) as request,
+                patch.object(weather, "datetime", wraps=datetime) as clock,
             ):
+                clock.now.return_value = datetime(2026, 12, 30, 12)
                 data = await self.plugin.weather.query(kind, city, days=3)
                 result = weather.format_result(kind, data)
                 self.assertIn("数据来源：中国天气网", result)
-                for i, display_date in enumerate(dates):
-                    line = next(line for line in result.splitlines() if display_date in line)
-                    self.assertIn(f"日出 07:0{i} · 日落 17:0{i}", line)
+                entries = [data["today"], *data["days"]] if kind == "current" else data["days"]
+                for i, (entry, iso_date) in enumerate(zip(entries, dates, strict=True)):
+                    phase = weather._moon_phase_name(date.fromisoformat(iso_date), timezone(timedelta(hours=8)))
+                    self.assertEqual(entry["moon"], phase)
+                    self.assertIn(f"日出 07:0{i} · 日落 17:0{i}，{phase}", result)
                 self.assertEqual(request.await_count, 1)
                 params = request.await_args.args[1]
                 self.assertEqual(params["forecast_days"], 3)
                 self.assertIn("sunrise,sunset", params["daily"])
+
+    def test_offline_moon_phase_matches_known_dates_and_handles_year_boundary(self):
+        china_time = timezone(timedelta(hours=8))
+        self.assertEqual(weather._moon_phase_name(date(2024, 4, 9), china_time), "新月")
+        self.assertEqual(weather._moon_phase_name(date(2024, 4, 24), china_time), "满月")
+        self.assertEqual(weather._moon_day_date({"date": "01/01"}, date(2026, 12, 31)), date(2027, 1, 1))
+        self.assertEqual(weather._moon_day_date({"date": "02/30"}, date(2027, 2, 28)), date(2027, 2, 28))
+
+    async def test_qweather_renders_astro_and_uv_without_replacing_provider_moon(self):
+        service = weather.WeatherService("test-key", "test.invalid")
+        city = om_location("北京")
+        rows = [
+            {
+                "forecastStartTime": "2024-04-09T00:00+08:00",
+                "astro": {
+                    "sunrise": "2024-04-09T06:00+08:00",
+                    "moonPhase": {"name": "满月"},
+                    "moonrise": "2024-04-09T18:05+08:00",
+                    "moonset": "2024-04-09T05:06+08:00",
+                },
+                "uvIndex": 0,
+            },
+            {"astro": {"sunrise": "2024-04-10T06:00+08:00", "moonPhase": "蛾眉月"},
+             "daytime": {"uvIndex": "4.2"}},
+            {"astro": {"sunrise": "2024-04-11T06:00+08:00", "moonPhase": {"text": "盈凸月"}},
+             "uvIndexMax": 6},
+        ]
+        with patch.object(providers, "_aget_json", return_value={"days": rows}) as request:
+            data = await service.query("daily", city, days=3)
+        self.assertEqual(request.await_count, 1)
+        self.assertIn("/weather/v1/daily/", request.await_args.args[0])
+        self.assertEqual(data["days"][0]["moon"], "满月 · 月出 18:05 · 月落 05:06")
+        output = weather.format_result("daily", data)
+        self.assertIn("紫外线 0，满月 · 月出 18:05 · 月落 05:06", output)
+        self.assertIn("紫外线 4.2，蛾眉月", output)
+        self.assertIn("紫外线 6，盈凸月", output)
 
     async def test_sun_supplement_keeps_existing_values_and_forecast_slots(self):
         city = cn_location("杭州", "浙江")
@@ -422,6 +463,33 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.await_count, 1)
         self.assertEqual(sum("12～21°C" in line for line in answer.splitlines()), 10)
         self.assertEqual(answer.count("日出 07:00 · 日落 17:00"), 10)
+
+    async def test_open_meteo_renders_uv_and_offline_moon_in_daily_and_current(self):
+        dates = ["2024-04-08", "2024-04-09", "2024-04-10"]
+        response = {
+            "timezone": "UTC",
+            "current": {"temperature_2m": 20},
+            "daily": {
+                "time": dates,
+                "sunrise": [f"{day}T06:00" for day in dates],
+                "uv_index_max": [0, 5.25, None],
+            },
+        }
+        for kind in ("daily", "current"):
+            with (
+                self.subTest(kind=kind),
+                patch.object(providers.Providers, "_cn_lookup", return_value=[]),
+                patch.object(providers, "_aget_json", return_value=response) as request,
+            ):
+                data = await self.plugin.weather.query(kind, om_location("伦敦"), days=3)
+                entries = [data["today"], *data["days"]] if kind == "current" else data["days"]
+                self.assertEqual([day["uv"] for day in entries], ["紫外线 0", "紫外线 5.2", ""])
+                output = weather.format_result(kind, data)
+                self.assertIn("紫外线 0，新月", output)
+                self.assertIn("紫外线 5.2，新月", output)
+                self.assertEqual(output.count("紫外线"), 2)
+                self.assertEqual(request.await_count, 1)
+                self.assertIn("uv_index_max", request.await_args.args[1]["daily"].split(","))
 
     async def test_open_meteo_uses_us_aqi_without_chinese_category_or_local_advice(self):
         response = {"current": {"time": "2026-12-10T04:00", "us_aqi": 170, "pm2_5": 12}}

@@ -515,17 +515,30 @@ class Providers:
         sunrise, sunset = _hm_of(astro.get("sunrise") or ""), _hm_of(astro.get("sunset") or "")
         if sunrise or sunset:
             sun = f"日出 {sunrise or '?'} · 日落 {sunset or '?'}"
+        phase = astro.get("moonPhase") or day.get("moonPhase")
+        if isinstance(phase, dict):
+            phase = phase.get("name") or phase.get("text")
+        phase = _display_text(phase)
+        moonrise = _hm_of(astro.get("moonrise") or day.get("moonrise") or "")
+        moonset = _hm_of(astro.get("moonset") or day.get("moonset") or "")
+        moon = " · ".join(filter(None, (
+            phase, f"月出 {moonrise}" if moonrise else "", f"月落 {moonset}" if moonset else "",
+        )))
+        uv = _num(day.get("uvIndex")) or _num(daytime.get("uvIndex")) or _num(day.get("uvIndexMax"))
         date = day.get("forecastStartTime") or ""
         weekday = _weekday_of(date)
         return {
             "label": _day_label(index, weekday),
             "date": _md_of(date),
+            "iso_date": date[:10],
             "weekday": weekday,
             "text": dtext,
             "low": _num((day.get("temperatureMin") or {}).get("value")),
             "high": _num((day.get("temperatureMax") or {}).get("value")),
             "pop": _pct_from_frac((daytime.get("precipitation") or {}).get("probability")),
             "sun": sun,
+            "uv": f"紫外线 {uv}" if uv else "",
+            "moon": moon,
         }
 
     async def _qw_trend(self, lat: float, lon: float, days: int) -> list[dict[str, Any]]:
@@ -864,7 +877,7 @@ class Providers:
     async def _om_fetch(self, loc: dict[str, Any], days: int, *, current: bool = False) -> dict:
         daily = (
             "weather_code,temperature_2m_max,temperature_2m_min,"
-            "precipitation_probability_max,sunrise,sunset"
+            "precipitation_probability_max,sunrise,sunset,uv_index_max"
         )
         params = {
             "latitude": loc["lat"],
@@ -930,16 +943,19 @@ class Providers:
             sunrise = _hm_of(at("sunrise", i))
             sunset = _hm_of(at("sunset", i))
             sun = f"日出 {sunrise or '?'} · 日落 {sunset or '?'}" if sunrise or sunset else ""
+            uv = _num(at("uv_index_max", i))
             items.append(
                 {
                     "label": label,
                     "date": _md_of(date),
+                    "iso_date": date,
                     "weekday": weekday,
                     "text": WMO_CODES.get(at("weather_code", i), "未知"),
                     "low": _num(at("temperature_2m_min", i)),
                     "high": _num(at("temperature_2m_max", i)),
                     "pop": _pct(at("precipitation_probability_max", i)),
                     "sun": sun,
+                    "uv": f"紫外线 {uv}" if uv else "",
                 }
             )
         return items
@@ -952,6 +968,7 @@ class Providers:
         return {
             "place": loc.get("place") or loc.get("name", ""),
             "days": items,
+            "timezone": weather.get("timezone") or loc.get("timezone", ""),
             "source": "Open-Meteo",
         }
 

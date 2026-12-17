@@ -5,6 +5,8 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .providers import Providers, _iso_dt, _md_of
 
@@ -30,6 +32,9 @@ _REGION_ALIASES = {
     "宁夏回族自治区": "宁夏", "新疆维吾尔自治区": "新疆",
     "香港特别行政区": "香港", "澳门特别行政区": "澳门",
 }
+_NEW_MOON_EPOCH = datetime(2000, 1, 6, 18, 14, tzinfo=timezone.utc)
+_SYNODIC_MONTH = 29.53058867
+_MOON_PHASES = ("新月", "蛾眉月", "上弦月", "盈凸月", "满月", "亏凸月", "下弦月", "残月")
 
 
 class WeatherUnavailable(Exception):
@@ -141,6 +146,43 @@ def _confirmed_city(city: str, candidates: list[dict]) -> dict:
             + "\n".join(lines)
         )
     return candidates[0]
+
+
+def _moon_phase_name(target_date: date, zone: tzinfo | None = None) -> str:
+    noon = datetime.combine(target_date, time(12), tzinfo=zone).astimezone(timezone.utc)
+    elapsed_days = (noon - _NEW_MOON_EPOCH).total_seconds() / 86400
+    cycle = (elapsed_days % _SYNODIC_MONTH) / _SYNODIC_MONTH
+    return _MOON_PHASES[int(cycle * len(_MOON_PHASES) + 0.5) % len(_MOON_PHASES)]
+
+
+def _moon_day_date(day: dict, expected: date) -> date:
+    if full_date := _iso_dt(day.get("iso_date")) or _iso_dt(day.get("date")):
+        return full_date.date()
+    if match := re.fullmatch(r"(\d{1,2})[/-](\d{1,2})", day.get("date") or ""):
+        month, day_of_month = map(int, match.groups())
+        candidates = []
+        for year in (expected.year - 1, expected.year, expected.year + 1):
+            try:
+                candidates.append(date(year, month, day_of_month))
+            except ValueError:
+                continue
+        if candidates:
+            return min(candidates, key=lambda candidate: abs(candidate - expected))
+    return expected
+
+
+def _supplement_moon(entries: list, data: dict, target: dict) -> None:
+    zone = timezone(timedelta(hours=8)) if data.get("source") == "中国天气网" else None
+    if zone is None and (zone_name := data.get("timezone") or target.get("timezone")):
+        try:
+            zone = ZoneInfo(zone_name)
+        except (ValueError, ZoneInfoNotFoundError):
+            pass
+    today = datetime.now(zone).date()
+    for i, day in enumerate(entries):
+        if day and not day.get("moon"):
+            target_date = _moon_day_date(day, today + timedelta(days=i))
+            day["moon"] = _moon_phase_name(target_date, zone)
 
 
 class WeatherService:
@@ -320,6 +362,10 @@ class WeatherService:
             else:
                 raise WeatherUnavailable(f"暂时查不到数据（已尝试{'、'.join(attempted)}），请稍后重试。")
         if target is not None and kind in ("current", "daily"):
+            entries = data.get("days") or []
+            if kind == "current":
+                entries = [data.get("today"), *entries]
+            _supplement_moon(entries, data, target)
             await self._supplement_sun(kind, data, target, region, deadline)
         return {**data, "alarms": list(alarms.values())} if alarms else data
 
@@ -346,8 +392,7 @@ def _day_text(day: dict) -> str:
         fields.append(f"最高 {high}°C")
     if day.get("pop"):
         fields.append(f"降水概率 {day['pop']}")
-    if day.get("sun"):
-        fields.append(day["sun"])
+    fields.extend(day[key] for key in ("sun", "uv", "moon") if day.get(key))
     detail = "，".join(field for field in fields if field)
     return f"{label}：{detail}" if detail else label
 
