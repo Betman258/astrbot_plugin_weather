@@ -51,10 +51,11 @@ def load_plugin():
     with patch.dict(sys.modules, modules):
         main = importlib.import_module(f"{package.__name__}.main")
         providers = importlib.import_module(f"{package.__name__}.providers")
-    return main, providers, registered
+        weather = importlib.import_module(f"{package.__name__}.weather")
+    return main, providers, weather, registered
 
 
-main, providers, registered_tools = load_plugin()
+main, providers, weather, registered_tools = load_plugin()
 
 
 class Event:
@@ -88,8 +89,8 @@ def om_location(name, region=""):
     }
 
 
-def cn_index(*, current=None, alerts=()):
-    daily = [{"fa": "00", "fb": "01", "fc": "21", "fd": "12"}] * 3
+def cn_index(*, current=None, alerts=(), forecast=True):
+    daily = [{"fa": "00", "fb": "01", "fc": "21", "fd": "12"}] * 3 if forecast else []
     return (
         f"var dataSK = {json.dumps(current)};"
         f"var fc = {json.dumps({'f': daily})};"
@@ -119,6 +120,12 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(inspect.iscoroutinefunction(function))
                 self.assertFalse(inspect.isasyncgenfunction(function))
                 self.assertIsInstance(await getattr(self.plugin, name)(self.user_a), str)
+
+    def test_save_tool_requires_an_explicit_request_or_confirmation(self):
+        description = inspect.getdoc(registered_tools["llm_tool"]["set_user_city"])
+        self.assertIn("明确要求记住或设为默认城市", description)
+        self.assertIn("确认了保存提示", description)
+        self.assertIn("“我住深圳”等日常提及", description)
 
     async def test_concurrent_city_binding_persists_and_clear_stays_cleared(self):
         async def locate(city):
@@ -152,9 +159,14 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
             {**cn_location("朝阳", f"候选{i:02d}"), "station_id": str(101010300 + i)}
             for i in range(1, 11)
         ]
-        with patch.object(providers.Providers, "_cn_lookup", return_value=candidates):
+        with (
+            patch.object(providers.Providers, "_cn_lookup", return_value=candidates),
+            patch.object(providers.Providers, "_cn_realtime") as fetch,
+        ):
             answer = await self.plugin.set_user_city(self.user_a, city="朝阳")
-        self.assertIn("确认", answer)
+            self.assertEqual(answer, await self.plugin.get_weather(self.user_a, city="朝阳"))
+        fetch.assert_not_awaited()
+        self.assertIn("城市名：朝阳，所属地区：候选01", answer)
         self.assertEqual(sum(line.startswith("- ") for line in answer.splitlines()), 8)
         self.assertFalse((self.data_dir / "user_cities.json").exists())
 
@@ -187,7 +199,7 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         wrong_alternate.assert_not_awaited()
         self.assertIn("城市名称", answer)
 
-    async def test_qualified_search_retries_the_known_locality_without_guessing(self):
+    async def test_qualified_search_uses_only_the_known_locality(self):
         right = cn_location("朝阳区", "北京市")
 
         async def locate(query):
@@ -198,14 +210,25 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
             patch.object(providers, "_aget_bytes", return_value=cn_index(current={"temp": "21"})),
         ):
             answer = await self.plugin.get_weather(self.user_a, city="北京朝阳")
-        self.assertEqual([call.args[0] for call in lookup.await_args_list], ["北京朝阳", "朝阳"])
+        self.assertEqual([call.args[0] for call in lookup.await_args_list], ["朝阳"])
         self.assertIn("朝阳区", answer)
+
+    async def test_confirmed_city_distinguishes_city_and_county_with_same_name(self):
+        city = cn_location("朝阳市", "辽宁省")
+        county = cn_location("朝阳县", "辽宁省朝阳市")
+        with (
+            patch.object(providers.Providers, "_cn_lookup", return_value=[county, city]),
+            patch.object(providers, "_aget_bytes", return_value=cn_index(current={"temp": "21"})),
+        ):
+            answer = await self.plugin.get_weather(self.user_a, city="朝阳市", region="辽宁")
+        self.assertIn("朝阳市", answer)
+        self.assertIn("温度：21°C", answer)
 
     async def test_qualified_district_retains_first_character_of_name(self):
         location = cn_location("市中区", "山东省济南市")
 
         async def locate(query):
-            return [location] if query == "市中" else []
+            return [location] if query == "市中区" else []
 
         with (
             patch.object(providers.Providers, "_cn_lookup", side_effect=locate) as lookup,
@@ -213,7 +236,7 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         ):
             answer = await self.plugin.get_weather(self.user_a, city="山东省济南市市中区")
         self.assertIn("市中区", answer)
-        self.assertEqual([call.args[0] for call in lookup.await_args_list], ["山东省济南市市中区", "市中"])
+        self.assertEqual([call.args[0] for call in lookup.await_args_list], ["市中区"])
 
     async def test_fallback_rejects_same_city_and_county_names_in_different_province(self):
         bound = cn_location("清河", "辽宁省同名市")
@@ -265,6 +288,7 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("大风蓝色预警", answer)
         self.assertIn("12:30", answer)
         self.assertIn("关好门窗。", answer)
+        self.assertIn("大风蓝色预警（来源：和风天气）", answer)
 
     async def test_forecast_only_cn_yields_to_open_meteo_current(self):
         with (
@@ -286,7 +310,7 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(om_request.await_args.args[0], providers.OM_FORECAST_URL)
         self.assertIn("Open-Meteo", answer)
         self.assertIn("19", answer)
-        self.assertIn("大风蓝色预警", answer)
+        self.assertIn("大风蓝色预警（来源：中国天气网）", answer)
         self.assertNotIn("仅有日预报", answer)
 
     async def test_marks_forecast_only_when_no_source_has_current_data(self):
@@ -334,7 +358,7 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("中度污染", answer)
         self.assertNotIn("健康建议", answer)
 
-    async def test_hourly_rain_names_date_and_timezone_on_first_line(self):
+    async def test_hourly_names_date_and_timezone_on_first_line(self):
         start = datetime(2026, 12, 10, 23)
         times = [(start + timedelta(hours=i)).isoformat(timespec="minutes") for i in range(24)]
         response = {
@@ -350,9 +374,177 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
             patch.object(providers.Providers, "_om_lookup", return_value=[om_location("上海")]),
             patch.object(providers, "_aget_json", return_value=response) as request,
         ):
-            answer = await self.plugin.get_weather(self.user_a, city="上海", view="hourly_rain")
+            answer = await self.plugin.get_weather(self.user_a, city="上海", view="hourly")
+            self.assertEqual(answer, await self.plugin.get_weather(self.user_a, city="上海", view="hourly_rain"))
         self.assertEqual(request.await_args.args[1]["forecast_hours"], 24)
         self.assertIn("2026-12-10", answer.splitlines()[0])
         self.assertIn("Asia/Shanghai", answer.splitlines()[0])
         self.assertIn("23:00", answer)
         self.assertIn("00:00", answer)
+
+    async def test_english_candidate_region_can_be_passed_back_to_the_tool(self):
+        regions = {
+            "Missouri": {"name": "Springfield", "latitude": 37.21, "longitude": -93.29},
+            "Illinois": {"name": "Springfield", "latitude": 39.8, "longitude": -89.64},
+        }
+
+        async def respond(url, params):
+            if url == providers.OM_GEO_URL:
+                self.assertEqual(params["name"], "Springfield")
+                return {"results": [
+                    {**loc, "country": "United States", "admin1": state}
+                    for state, loc in regions.items()
+                ]}
+            self.assertEqual(params["latitude"], 39.8)
+            return {"current": {"temperature_2m": 19}}
+
+        with (
+            patch.object(providers.Providers, "_cn_lookup", return_value=[]),
+            patch.object(providers, "_aget_json", side_effect=respond),
+        ):
+            choices = await self.plugin.get_weather(self.user_a, city="Springfield")
+            self.assertIn("城市名：Springfield，所属地区：United States / Illinois", choices)
+            saved = await self.plugin.set_user_city(
+                self.user_a, city="Springfield", region="United States / Illinois",
+            )
+            self.assertIn("已将你的默认天气城市设为United States Illinois Springfield", saved)
+            for city, region in (("", ""), ("Springfield", "United States Illinois")):
+                answer = await self.plugin.get_weather(self.user_a, city=city, region=region)
+                self.assertIn("United States Illinois Springfield", answer)
+
+    async def test_confirmed_district_matches_area_from_another_provider(self):
+        right = {**om_location("市中区", "山东"), "admin2": "济南市"}
+        wrong = {**right, "admin2": "枣庄市"}
+        cn = cn_location("市中区", "山东省济南市")
+        with (
+            patch.object(providers.Providers, "_cn_lookup", return_value=[cn]) as search,
+            patch.object(providers.Providers, "_om_lookup", return_value=[wrong, right]),
+            patch.object(providers, "_aget_bytes", return_value=cn_index()),
+            patch.object(providers, "_aget_json", return_value={"current": {"temperature_2m": 0}}),
+        ):
+            answer = await self.plugin.get_weather(self.user_a, city="市中区", region="山东省 / 济南市")
+        search.assert_awaited_once_with("市中区")
+        self.assertIn("温度：0°C", answer)
+        self.assertIn("Open-Meteo", answer)
+
+    async def test_cn_search_skips_bad_rows_and_distinguishes_malformed_response(self):
+        station = {"ref": "101010300~chaoyang~朝阳区~Chaoyang~~~~~~北京市"}
+        with patch.object(providers, "_aget_bytes", return_value=(
+            f"({json.dumps([station, None, {'ref': 42}, {'ref': 'broken'}, station])})".encode()
+        )):
+            found = await self.plugin.weather.providers._cn_lookup("朝阳区")
+        self.assertEqual([loc["name"] for loc in found], ["朝阳区"])
+        with patch.object(providers.Providers, "_om_lookup", return_value=[]):
+            for text, expected in ((b'([])', "城市名称"), (b'(<html>)', "定位服务暂时不可用"),
+                                   (b'([broken])', "定位服务暂时不可用")):
+                with self.subTest(text=text), patch.object(providers, "_aget_bytes", return_value=text):
+                    self.assertIn(expected, await self.plugin.get_weather(self.user_a, city="北京"))
+                    self.assertIn(expected, await self.plugin.set_user_city(self.user_a, city="北京"))
+
+    async def test_warnings_merge_with_correct_attribution_when_qweather_has_no_live_data(self):
+        plugin = main.WeatherPlugin(object(), {
+            "qweather_api_key": "test-key", "qweather_api_host": "test.invalid",
+        })
+
+        async def qweather(path, *_):
+            if "/weatheralert/" in path:
+                return {"alerts": [{"headline": "大风蓝色预警"}, {"headline": "暴雨黄色预警"}]}
+            if "/current/" in path:
+                return {"condition": {"text": "--"}, "temperature": "--", "validTime": "0"}
+            return {"days": []}
+
+        location = om_location("北京", "北京市")
+        alarms = ({"title": "大风蓝色预警"}, {"title": "雷电黄色预警"})
+        with (
+            patch.object(providers.Providers, "_qw_lookup", return_value=[location]),
+            patch.object(providers.Providers, "_qw_get", side_effect=qweather),
+            patch.object(providers.Providers, "_cn_lookup", return_value=[cn_location("北京", "北京")]),
+            patch.object(providers, "_aget_bytes", return_value=cn_index(
+                current={"temp": "0", "weather": "--"}, alerts=alarms,
+            )),
+        ):
+            answer = await plugin.get_weather(self.user_a, city="北京")
+        self.assertEqual(answer.count("大风蓝色预警"), 1)
+        self.assertIn("大风蓝色预警（来源：和风天气、中国天气网）", answer)
+        self.assertIn("暴雨黄色预警（来源：和风天气）", answer)
+        self.assertIn("雷电黄色预警（来源：中国天气网）", answer)
+        self.assertIn("温度：0°C", answer)
+        self.assertNotIn("--", answer)
+
+    async def test_alarms_only_are_displayed_when_all_live_and_forecast_data_are_missing(self):
+        with (
+            patch.object(providers.Providers, "_cn_lookup", return_value=[cn_location("北京", "北京")]),
+            patch.object(providers.Providers, "_om_lookup", return_value=[]),
+            patch.object(providers, "_aget_bytes", return_value=cn_index(
+                current={"temp": "--", "weather": "  ", "WD": "--", "WS": "--"},
+                alerts=({"title": "雷电黄色预警"},), forecast=False,
+            )),
+        ):
+            answer = await self.plugin.get_weather(self.user_a, city="北京")
+        self.assertIn("仅有气象预警", answer)
+        self.assertIn("雷电黄色预警（来源：中国天气网）", answer)
+
+    async def test_qweather_air_picks_first_standard_with_displayable_value(self):
+        plugin = main.WeatherPlugin(object(), {
+            "qweather_api_key": "test-key", "qweather_api_host": "test.invalid",
+        })
+        air = {"indexes": [
+            {"code": "qaqi", "aqiDisplay": "21"},
+            {"code": "cn-mee", "aqiDisplay": "--", "aqi": ""},
+            {"code": "us-epa", "aqiDisplay": " ", "aqi": 0},
+        ]}
+        with (
+            patch.object(providers.Providers, "_qw_lookup", return_value=[om_location("北京")]),
+            patch.object(providers.Providers, "_qw_get", return_value=air),
+        ):
+            answer = await plugin.get_weather(self.user_a, city="北京", view="air")
+        self.assertIn("AQI 0（us-epa）", answer)
+
+    async def test_fallback_providers_share_one_deadline(self):
+        plugin = main.WeatherPlugin(object(), {
+            "qweather_api_key": "test-key", "qweather_api_host": "test.invalid",
+        })
+
+        async def second(_):
+            await asyncio.Event().wait()
+
+        with (
+            patch.object(weather, "QUERY_TIMEOUT", 0.06),
+            patch.object(asyncio, "timeout_at", wraps=asyncio.timeout_at) as timeout,
+            patch.object(providers.Providers, "_qw_lookup", return_value=[]) as first_lookup,
+            patch.object(providers.Providers, "_cn_lookup", side_effect=second) as second_lookup,
+            patch.object(providers.Providers, "_om_lookup") as third_lookup,
+        ):
+            answer = await plugin.get_weather(self.user_a, city="北京")
+        first_lookup.assert_awaited_once_with("北京")
+        second_lookup.assert_awaited_once_with("北京")
+        self.assertEqual(timeout.call_count, 2)
+        self.assertEqual(timeout.call_args_list[0], timeout.call_args_list[1])
+        third_lookup.assert_not_awaited()
+        self.assertIn("定位服务暂时不可用", answer)
+
+    async def test_qweather_add_on_timeouts_keep_main_weather_and_completed_alerts(self):
+        plugin = main.WeatherPlugin(object(), {
+            "qweather_api_key": "test-key", "qweather_api_host": "test.invalid",
+        })
+
+        async def respond(path, *_):
+            if "/weather/v1/current/" in path:
+                return {"temperature": {"value": 19}}
+            if "/weatheralert/" in path:
+                return {"alerts": [{"headline": "暴雨黄色预警"}]}
+            if "/weather/v1/hourly/" in path:
+                return {"hours": [{"forecastTime": "2026-12-10T12:00", "temperature": {"value": 19}}]}
+            await asyncio.Event().wait()
+
+        with (
+            patch.object(weather, "QUERY_TIMEOUT", 0.06),
+            patch.object(providers.Providers, "_qw_lookup", return_value=[om_location("北京")]),
+            patch.object(providers.Providers, "_qw_get", side_effect=respond),
+        ):
+            current = await plugin.get_weather(self.user_a, city="北京")
+            hourly = await plugin.get_weather(self.user_a, city="北京", view="hourly")
+        self.assertIn("温度：19°C", current)
+        self.assertIn("暴雨黄色预警（来源：和风天气）", current)
+        self.assertIn("12:00 19°C", hourly)
+        self.assertNotIn("未来2小时", hourly)

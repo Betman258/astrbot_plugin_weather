@@ -37,15 +37,16 @@ class WeatherPlugin(Star):
         self.weather = WeatherService(key, host)
         self.cities = CityStore(StarTools.get_data_dir() / "user_cities.json")
 
-    async def _query_text(self, event: AstrMessageEvent, city: str, kind: str, days: int = 7) -> str:
+    async def _query_text(self, event: AstrMessageEvent, city: str, kind: str, days: int = 7, region: str = "") -> str:
         try:
             location = _clean_city(city)
+            region = _clean_city(region) if location else ""
             if not location and (user_key := _user_key(event)) is not None:
                 location = await self.cities.get(user_key)
             location = location or self.default_city
             if not location:
                 return "还没有可用的默认天气城市，请询问用户想查询哪个城市。"
-            return format_result(kind, await self.weather.query(kind, location, days))
+            return format_result(kind, await self.weather.query(kind, location, days, region))
         except WeatherUnavailable as exc:
             return str(exc)
         except Exception:
@@ -53,17 +54,20 @@ class WeatherPlugin(Star):
             return "天气查询失败，请稍后重试。"
 
     @filter.llm_tool(name="get_weather")
-    async def get_weather(self, event: AstrMessageEvent, city: str = "", view: str = "current", days: int = 7) -> str:
+    async def get_weather(
+        self, event: AstrMessageEvent, city: str = "", view: str = "current", days: int = 7, region: str = "",
+    ) -> str:
         """查询实时天气、日预报、逐小时天气或空气质量。
 
         Args:
             city(string): 城市或区县名称；若用户提到街道、地铁站或地标，请先换算为对应的市或区县。留空时优先使用个人默认城市，其次使用全局默认城市。
             view(string): current（默认）返回实况、三天趋势和生效预警；daily 返回 3 至 10 天日预报；hourly 返回未来 24 小时逐小时温度、天气和降水，配置和风时附带可用的未来 2 小时分钟级降雨摘要；air 返回空气质量指数和数据源提供的污染物、等级与指引。
             days(number): daily 的预报天数，3 至 10 的整数，默认 7。
+            region(string): 所属国家、省或市。已知所属地区或用户确认候选后，将城市名和所属地区分别填入 city 和 region。
         """
-        if view == "hourly":
-            view = "hourly_rain"
-        if view not in ("current", "daily", "hourly_rain", "air"):
+        if view == "hourly_rain":
+            view = "hourly"
+        if view not in ("current", "daily", "hourly", "air"):
             return "请选择 current（实时天气）、daily（日预报）、hourly（逐小时天气）或 air（空气质量）。"
         if view == "daily":
             try:
@@ -72,16 +76,22 @@ class WeatherPlugin(Star):
                     raise ValueError
             except (TypeError, ValueError, OverflowError):
                 return "请提供 3 至 10 之间的整数作为预报天数。"
-            return await self._query_text(event, city, view, count)
-        return await self._query_text(event, city, view)
+            return await self._query_text(event, city, view, count, region)
+        return await self._query_text(event, city, view, region=region)
 
     @filter.llm_tool(name="set_user_city")
-    async def set_user_city(self, event: AstrMessageEvent, action: str = "set", city: str = "") -> str:
-        """设置或清除用户的个人默认天气城市。当用户明确要求记住/修改，或首次表明、回答自己常住地时可调用保存；仅临时查询外地天气时不要覆盖个人默认城市。
+    async def set_user_city(
+        self, event: AstrMessageEvent, action: str = "set", city: str = "", region: str = "",
+    ) -> str:
+        """设置或清除用户的个人默认天气城市。
+
+        仅当用户明确要求记住或设为默认城市，或确认了保存提示时，才调用 set。
+        “我住深圳”等日常提及、回答住在哪里或临时查询天气，都不表示同意保存。
 
         Args:
             action(string): set 用于设置，clear 仅在用户明确要求清除时使用。默认 set。
-            city(string): 设置时提供城市或区县名称；若用户提到街道、地铁站或地标，请先换算为对应的市或区县。出现多个候选时，请先向用户确认省市。
+            city(string): 设置时提供城市或区县名称；若用户提到街道、地铁站或地标，请先换算为对应的市或区县。出现多个候选时，请先向用户确认所属地区。
+            region(string): 所属国家、省或市。用户确认候选后，将城市名和所属地区分别填入 city 和 region。
         """
         try:
             user_key = _user_key(event)
@@ -95,13 +105,7 @@ class WeatherPlugin(Star):
             city = _clean_city(city)
             if not city:
                 return "请提供要记住的城市名称。"
-            candidates = await self.weather.find_city(city)
-            if not candidates:
-                return f"暂时无法定位“{city}”，请确认城市名称或补充省市后重试。"
-            if len(candidates) > 1:
-                names = "\n".join(f"- {loc.get('display') or loc['name']}" for loc in candidates[:8])
-                return f"“{city}”有多个候选城市，请向用户确认省市后再调用：\n{names}"
-            location = candidates[0]
+            location = await self.weather.find_city(city, _clean_city(region))
             await self.cities.set(user_key, location)
             return f"已将你的默认天气城市设为{location.get('display') or location['name']}。"
         except WeatherUnavailable as exc:

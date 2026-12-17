@@ -9,6 +9,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Awaitable
 from datetime import datetime
 from math import isfinite
 from typing import Any
@@ -171,6 +172,13 @@ async def _aget_json(
     return json.loads(_decode(raw))
 
 
+def _display_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return _num(value)
+    text = value.strip()
+    return "" if text.casefold() in {"-", "--", "—", "?", "n/a", "nan", "none", "null"} else text
+
+
 def _num(v: Any) -> str:
     """数值 -> 紧凑字符串（31.0 -> "31"，31.71 -> "31.7"）；无法解析返回空串。"""
     try:
@@ -297,6 +305,10 @@ def _combine_day_night(day_text: str, night_text: str) -> str:
     return f"{day_text}转{night_text}"
 
 
+def _day_label(index: int, weekday: str = "") -> str:
+    return ("今日", "明天", "后天")[index] if index < 3 else weekday or f"第{index + 1}天"
+
+
 def _weekday_of(date_str: str) -> str:
     try:
         d = datetime.strptime(date_str[:10], "%Y-%m-%d")
@@ -389,91 +401,109 @@ class Providers:
                 continue
         return out
 
-    async def _qw_realtime(self, loc: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    async def _optional(request: Awaitable, deadline: float | None):
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await request
+        except Exception:
+            return None
+
+    async def _qw_realtime(self, loc: dict[str, Any], *, deadline: float | None = None) -> dict[str, Any]:
         lat, lon = loc["lat"], loc["lon"]
 
-        cur, daily, alerts = await asyncio.gather(
-            self._qw_get(
-                f"/weather/v1/current/{lat}/{lon}", {"lang": "zh", "localTime": "true"}
-            ),
-            self._qw_get(
-                f"/weather/v1/daily/{lat}/{lon}", {"days": "3", "lang": "zh", "localTime": "true"}
-            ),
-            self._qw_get(f"/weatheralert/v1/current/{lat}/{lon}", {"lang": "zh"}),
+        async def fetch_current():
+            async with asyncio.timeout_at(deadline):
+                return await self._qw_get(
+                    f"/weather/v1/current/{lat}/{lon}", {"lang": "zh", "localTime": "true"}
+                )
+
+        cur, days, alarms = await asyncio.gather(
+            fetch_current(),
+            self._optional(self._qw_trend(lat, lon, 3), deadline),
+            self._optional(self._qw_alarms(lat, lon), deadline),
             return_exceptions=True,
         )
-        days = (daily.get("days") or [])[:3] if isinstance(daily, dict) else []
-        if isinstance(cur, BaseException) and not days:
-            raise cur
         current = cur if isinstance(cur, dict) else {}
-        if not (current or days):
-            raise RuntimeError("和风天气未返回实时天气数据")
+        days = days if isinstance(days, list) else []
+        alarms = alarms if isinstance(alarms, list) else []
 
-        cond = current.get("condition") or {}
-        wind = current.get("wind") or {}
-        wind_dir = _deg_to_dir((wind.get("direction") or {}).get("degree"))
-        wind_scale = wind.get("scale")
+        def field(data: Any, key: str):
+            return data.get(key) if isinstance(data, dict) else None
+
+        cond = current.get("condition")
+        wind = current.get("wind")
+        wind_dir = _deg_to_dir(field(field(wind, "direction"), "degree"))
+        wind_scale = _num(field(wind, "scale"))
         wind_txt = ""
-        if wind_scale is not None:
+        if wind_scale:
             wind_txt = f"{wind_dir}风 {wind_scale} 级" if wind_dir else f"{wind_scale} 级"
-        precip = current.get("precipitation") or {}
+        precip = current.get("precipitation")
         observed_at = (
             current.get("validTime") or current.get("obsTime") or current.get("observationTime")
             or current.get("updateTime") or current.get("time") or ""
         )
 
-        data: dict[str, Any] = {
-            "city": loc.get("name", ""),
-            "place": loc.get("place") or loc.get("name", ""),
-            "cond": cond.get("text") or "",
-            "has_realtime": bool(current),
-            "temp": _num((current.get("temperature") or {}).get("value")),
-            "feels": _num((current.get("feelsLike") or {}).get("value")),
+        live = {
+            "cond": _display_text(field(cond, "text")),
+            "temp": _num(field(current.get("temperature"), "value")),
+            "feels": _num(field(current.get("feelsLike"), "value")),
             "humidity": _pct_from_frac(current.get("humidity")),
             "wind": wind_txt,
-            "pressure": _num((current.get("pressure") or {}).get("value")),
+            "pressure": _num(field(current.get("pressure"), "value")),
             "vis": _vis_km(current.get("visibility")),
-            "precip": _num((precip.get("amount") or {}).get("value")),
+            "precip": _num(field(field(precip, "amount"), "value")),
+        }
+        has_realtime = any(live.values())
+        if not (has_realtime or days or alarms):
+            if isinstance(cur, Exception):
+                raise cur
+            raise RuntimeError("和风天气未返回实况、日预报或预警")
+        return {
+            **live,
+            "place": loc.get("place") or loc.get("name", ""),
+            "has_realtime": has_realtime,
             "observed_at": observed_at,
-            "timezone": _time_zone(observed_at) or loc.get("timezone", "") if observed_at else "",
-            "today": None,
-            "days": [],
-            "alarms": [],
-            "tips": "",
+            "timezone": (_time_zone(observed_at) or loc.get("timezone", "")) if observed_at else "",
+            "today": days[0] if days else None,
+            "days": days[1:],
+            "alarms": alarms,
             "source": "和风天气",
         }
 
-        # 今日 + 后两天
-        if days:
-            data["today"] = self._qw_day_summary(days[0])
-            for i, day in enumerate(days[1:3], 1):
-                item = self._qw_day_summary(day)
-                item["label"] = "明天" if i == 1 else "后天"
-                data["days"].append(item)
-
+    async def _qw_alarms(self, lat: float, lon: float) -> list[dict[str, Any]]:
+        alerts = await self._qw_get(f"/weatheralert/v1/current/{lat}/{lon}", {"lang": "zh"})
+        alarms = []
         active_alerts = (alerts.get("alerts") or []) if isinstance(alerts, dict) else []
         now = datetime.now().astimezone()
         for a in active_alerts:
-            mtype = str((a.get("messageType") or {}).get("code") or "").lower()
+            if not isinstance(a, dict):
+                continue
+            message = a.get("messageType") or {}
+            mtype = str(message.get("code") if isinstance(message, dict) else message).lower()
             if mtype == "cancel":
                 continue
             expire_time = a.get("expireTime") or a.get("expire_time")
             if _alarm_expired(expire_time, now):
                 continue
-            data["alarms"].append(
+            title = _display_text(a.get("headline"))
+            body = _display_text(a.get("description"))
+            defense = _display_text(a.get("instruction"))
+            if not (title or body or defense):
+                continue
+            alarms.append(
                 {
-                    "title": a.get("headline") or "气象预警",
-                    "body": str(a.get("description") or ""),
-                    "sender": str(a.get("senderName") or ""),
-                    "expire_time": expire_time,
+                    "title": title or "气象预警",
+                    "body": body,
+                    "source": "和风天气",
                     "expire": _alarm_time_text(expire_time),
-                    "defense": str(a.get("instruction") or ""),
+                    "defense": defense,
                 }
             )
-        return data
+        return alarms
 
     @staticmethod
-    def _qw_day_summary(day: dict[str, Any]) -> dict[str, Any]:
+    def _qw_day_summary(day: dict[str, Any], index: int) -> dict[str, Any]:
         daytime = day.get("daytime") or {}
         nighttime = day.get("nighttime") or {}
         dtext = _combine_day_night(
@@ -485,10 +515,12 @@ class Providers:
         sunrise, sunset = _hm_of(astro.get("sunrise") or ""), _hm_of(astro.get("sunset") or "")
         if sunrise or sunset:
             sun = f"日出 {sunrise or '?'} · 日落 {sunset or '?'}"
+        date = day.get("forecastStartTime") or ""
+        weekday = _weekday_of(date)
         return {
-            "label": "今日",
-            "date": _md_of(day.get("forecastStartTime") or ""),
-            "weekday": _weekday_of(day.get("forecastStartTime") or ""),
+            "label": _day_label(index, weekday),
+            "date": _md_of(date),
+            "weekday": weekday,
             "text": dtext,
             "low": _num((day.get("temperatureMin") or {}).get("value")),
             "high": _num((day.get("temperatureMax") or {}).get("value")),
@@ -496,47 +528,35 @@ class Providers:
             "sun": sun,
         }
 
-    async def _qw_forecast(self, loc: dict[str, Any], days: int = 7) -> dict[str, Any]:
-        lat, lon = loc["lat"], loc["lon"]
-        d = await self._qw_get(
+    async def _qw_trend(self, lat: float, lon: float, days: int) -> list[dict[str, Any]]:
+        data = await self._qw_get(
             f"/weather/v1/daily/{lat}/{lon}",
             {"days": str(days), "lang": "zh", "localTime": "true"},
         )
-        items = []
-        for i, day in enumerate((d.get("days") or [])[:days]):
-            item = self._qw_day_summary(day)
-            if i == 0:
-                item["label"] = "今日"
-            elif i == 1:
-                item["label"] = "明天"
-            elif i == 2:
-                item["label"] = "后天"
-            elif not item.get("weekday"):
-                item["label"] = f"第{i + 1}天"
-            else:
-                item["label"] = item["weekday"]
-            items.append(item)
+        return [self._qw_day_summary(day, i) for i, day in enumerate((data.get("days") or [])[:days])]
+
+    async def _qw_forecast(self, loc: dict[str, Any], days: int = 7) -> dict[str, Any]:
+        items = await self._qw_trend(loc["lat"], loc["lon"], days)
         if not items:
             raise RuntimeError("和风天气未返回预报数据")
         return {
-            "city": loc.get("name", ""),
             "place": loc.get("place") or loc.get("name", ""),
             "days": items,
             "source": "和风天气",
         }
 
-    async def _qw_air_detail(self, lat: float, lon: float) -> dict[str, Any] | None:
-        air = await self._qw_get(
-            f"/airquality/v1/current/{lat}/{lon}", {"lang": "zh"}
-        )
-        indexes = air.get("indexes") or []
-        if not indexes:
-            return None
+    async def _qw_air(self, loc: dict[str, Any]) -> dict[str, Any]:
+        lat, lon = loc["lat"], loc["lon"]
+        air = await self._qw_get(f"/airquality/v1/current/{lat}/{lon}", {"lang": "zh"})
         priority = {"cn-mee": 0, "us-epa": 1, "qaqi": 2}
-        idx = min(indexes, key=lambda index: priority.get(index.get("code"), 3))
-        value = str(idx.get("aqiDisplay") or _num(idx.get("aqi")))
-        if not value:
-            return None
+        indexes = (index for index in (air.get("indexes") or []) if isinstance(index, dict))
+        for idx in sorted(indexes, key=lambda index: priority.get(index.get("code"), 3)):
+            display = _display_text(idx.get("aqiDisplay"))
+            value = (display if _num(display) else "") or _num(idx.get("aqi"))
+            if value:
+                break
+        else:
+            raise RuntimeError("和风天气未返回空气质量数据")
         name = str(idx.get("name") or "")
         code = str(idx.get("code") or "").strip()
         standard = f"{name}（{code}）" if name and code else name or code
@@ -552,6 +572,7 @@ class Providers:
         health = idx.get("health") or {}
         advice = health.get("advice") or {}
         return {
+            "place": loc.get("place") or loc.get("name", ""),
             "value": value,
             "category": category,
             "primary": primary,
@@ -565,38 +586,21 @@ class Providers:
             "source": "和风天气",
         }
 
-    async def _qw_air(self, loc: dict[str, Any]) -> dict[str, Any]:
-        detail = await self._qw_air_detail(loc["lat"], loc["lon"])
-        if not detail:
-            raise RuntimeError("和风天气未返回空气质量数据")
-        detail["place"] = loc.get("place") or loc.get("name", "")
-        return detail
-
     async def _qw_minutely(self, loc: dict[str, Any]) -> str:
-        try:
-            data = await self._qw_get(
-                "/v7/minutely/5m",
-                {"location": f"{loc['lon']},{loc['lat']}", "lang": "zh"},
-            )
-            summary = data.get("summary")
-            if str(data.get("code")) == "200" and isinstance(summary, str):
-                return summary.strip()
-        except Exception:
-            pass
-        return ""
+        data = await self._qw_get(
+            "/v7/minutely/5m",
+            {"location": f"{loc['lon']},{loc['lat']}", "lang": "zh"},
+        )
+        summary = data.get("summary")
+        return _display_text(summary) if str(data.get("code")) == "200" and isinstance(summary, str) else ""
 
-    async def _qw_rain(self, loc: dict[str, Any]) -> dict[str, Any]:
+    async def _qw_hourly(self, loc: dict[str, Any], *, deadline: float | None = None) -> dict[str, Any]:
         lat, lon = loc["lat"], loc["lon"]
-        h, summary = await asyncio.gather(
-            self._qw_get(
+        async with asyncio.timeout_at(deadline):
+            h = await self._qw_get(
                 f"/weather/v1/hourly/{lat}/{lon}",
                 {"hours": "24", "lang": "zh", "localTime": "true"},
-            ),
-            self._qw_minutely(loc),
-            return_exceptions=True,
-        )
-        if isinstance(h, BaseException):
-            raise h
+            )
         hours = h.get("hours") or []
         if not hours:
             raise RuntimeError("和风天气未返回小时预报数据")
@@ -616,13 +620,13 @@ class Providers:
                     "mm": _num(amount),
                 }
             )
+        summary = await self._optional(self._qw_minutely(loc), deadline)
         return {
-            "city": loc.get("name", ""),
             "place": loc.get("place") or loc.get("name", ""),
             "timezone": _time_zone(entries[0]["time"]) or loc.get("timezone", ""),
             "entries": entries,
             "source": "和风天气",
-            **({"minutely_summary": summary} if isinstance(summary, str) and summary else {}),
+            "minutely_summary": summary,
         }
 
     # ---------------- 数据源 2：中国天气网（零 Key，国内直连） ----------------
@@ -664,35 +668,31 @@ class Providers:
     async def _cn_realtime(self, loc: dict[str, Any]) -> dict[str, Any]:
         idx = await self._cn_index(loc)
         sk, fc, dz = idx["sk"], idx["fc"], idx["dz"]
-        has_realtime = any(
-            sk.get(key) not in (None, "") for key in ("weather", "temp", "SD", "sd", "WD", "WS", "qy")
-        )
-        today = self._cn_day_item(fc[0], "今日") if fc else self._cn_today(dz)
-        if not has_realtime and not today:
-            raise RuntimeError("中国天气网未返回实况或日预报")
+        live = {
+            "cond": _display_text(sk.get("weather")),
+            "temp": _num(sk.get("temp")),
+            "humidity": _display_text(sk.get("SD")) or _display_text(sk.get("sd")),
+            "wind": " ".join(filter(None, (_display_text(sk.get("WD")), _display_text(sk.get("WS"))))),
+            "pressure": _num(sk.get("qy")),
+        }
+        has_realtime = any(live.values())
+        today = self._cn_day_item(fc[0], _day_label(0)) if fc else self._cn_today(dz)
+        alarms = self._cn_alarms(idx["alarms"])
+        if not (has_realtime or today or alarms):
+            raise RuntimeError("中国天气网未返回实况、日预报或预警")
         data = {
-            "city": loc.get("name", ""),
             "place": loc.get("place") or loc.get("name", ""),
             "has_realtime": has_realtime,
             "today": today,
-            "days": [
-                self._cn_day_item(item, label)
-                for item, label in zip(fc[1:3], ("明天", "后天"))
-            ],
-            "alarms": self._cn_alarms(idx["alarms"]),
+            "days": [self._cn_day_item(item, _day_label(i)) for i, item in enumerate(fc[1:3], 1)],
+            "alarms": alarms,
             "tips": self._cn_tips(idx["zs"]),
             "aqi": self._cn_air_detail(sk),
             "source": "中国天气网",
         }
         if has_realtime:
-            data.update(
-                cond=str(sk.get("weather") or "").strip() or dz.get("weather") or "",
-                temp=_num(sk.get("temp")),
-                humidity=str(sk.get("SD") or sk.get("sd") or "").strip(),
-                wind=f"{sk.get('WD') or ''} {sk.get('WS') or ''}".strip(),
-                pressure=_num(sk.get("qy")),
-                observed_at=" ".join(str(sk[key]) for key in ("date", "time") if sk.get(key)),
-            )
+            live["cond"] = live["cond"] or _display_text(dz.get("weather"))
+            data.update(live, observed_at=" ".join(str(sk[key]) for key in ("date", "time") if sk.get(key)))
         return data
 
     async def _cn_forecast(self, loc: dict[str, Any], days: int = 7) -> dict[str, Any]:
@@ -700,19 +700,11 @@ class Providers:
         fc = idx["fc"]
         if not fc:
             raise RuntimeError("中国天气网未返回预报数据")
-        items = []
-        for i, item in enumerate(fc[:days]):
-            if i == 0:
-                label = "今日"
-            elif i == 1:
-                label = "明天"
-            elif i == 2:
-                label = "后天"
-            else:
-                label = str(item.get("fj") or "").strip() or f"第{i + 1}天"
-            items.append(self._cn_day_item(item, label))
+        items = [
+            self._cn_day_item(item, _day_label(i, str(item.get("fj") or "").strip()))
+            for i, item in enumerate(fc[:days])
+        ]
         return {
-            "city": loc.get("name", ""),
             "place": loc.get("place") or loc.get("name", ""),
             "days": items,
             "source": "中国天气网",
@@ -744,12 +736,12 @@ class Providers:
 
     @staticmethod
     def _cn_today(dz: dict[str, Any]) -> dict[str, Any] | None:
-        text = dz.get("weather") or ""
+        text = _display_text(dz.get("weather"))
         low = _num(dz.get("tempn"))
         high = _num(dz.get("temp"))
         if not (text or low or high):
             return None
-        return {"label": "今日", "text": text, "low": low, "high": high}
+        return {"label": _day_label(0), "text": text, "low": low, "high": high}
 
     @staticmethod
     def _cn_day_item(item: dict[str, Any], label: str) -> dict[str, Any]:
@@ -779,11 +771,17 @@ class Providers:
         result = []
         now = datetime.now().astimezone()
         for alarm in alarms:
+            if not isinstance(alarm, dict):
+                continue
             if str(alarm.get("messageType") or "").lower() == "cancel":
                 continue
             title = str(alarm.get("title") or alarm.get("w13") or "").strip()
             if not title:
-                title = f"{alarm.get('w1', '')}发布{alarm.get('w5', '')}{alarm.get('w7', '')}色预警"
+                kind = alarm.get("w5")
+                if not kind:
+                    continue
+                level = f"{alarm['w7']}色" if alarm.get("w7") else ""
+                title = f"{alarm.get('w1', '')}发布{kind}{level}预警"
             expire_time = alarm.get("expireTime") or alarm.get("expire_time")
             if _alarm_expired(expire_time, now):
                 continue
@@ -791,7 +789,7 @@ class Providers:
                 {
                     "title": title,
                     "body": str(alarm.get("text") or alarm.get("w9") or "").strip(),
-                    "expire_time": expire_time,
+                    "source": "中国天气网",
                     "expire": _alarm_time_text(expire_time),
                     "defense": str(alarm.get("instruction") or "").strip(),
                 }
@@ -804,29 +802,27 @@ class Providers:
 
         只保留 9 位数字站号的城市级结果（排除景点/街道级条目）。
         """
-        try:
-            m = re.search(r"\((\[.*\])\)", text, re.DOTALL)
-            if not m:
-                return []
-            items = json.loads(m.group(1))
-            result = []
-            seen = set()
-            for item in items:
-                ref = (item.get("ref") or "").split("~")
-                if len(ref) < 3 or not ref[0] or not ref[2]:
-                    continue
-                if not (len(ref[0]) == 9 and ref[0].isdigit()):
-                    continue  # 城市级站号固定 9 位
-                region = ref[9].strip() if len(ref) > 9 and ref[9] else ""
-                key = (ref[0], ref[2])
-                if key in seen:
-                    continue
-                seen.add(key)
-                aliases = [ref[i].strip() for i in (1, 3) if i < len(ref) and ref[i].strip()]
-                result.append((ref[0], ref[2], region, aliases))
-            return result
-        except Exception:
-            return []
+        match = re.search(r"\(\s*(\[.*\])\s*\)", text, re.DOTALL)
+        if not match:
+            raise ValueError("中国天气网城市搜索响应格式无效")
+        items = json.loads(match[1])
+        result = []
+        seen = set()
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get("ref"), str):
+                continue
+            ref = item["ref"].split("~")
+            if len(ref) < 3 or len(ref[0]) != 9 or not ref[0].isdigit() or not ref[2].strip():
+                continue
+            station, name = ref[0], ref[2].strip()
+            key = (station, name)
+            if key in seen:
+                continue
+            seen.add(key)
+            region = ref[9].strip() if len(ref) > 9 else ""
+            aliases = [ref[i].strip() for i in (1, 3) if i < len(ref) and ref[i].strip()]
+            result.append((station, name, region, aliases))
+        return result
 
     # ---------------- 数据源 3：Open-Meteo（兜底，海外服务器） ----------------
 
@@ -854,6 +850,7 @@ class Providers:
                         "admin1": loc.get("admin1") or "",
                         "admin2": loc.get("admin2") or "",
                         "admin3": loc.get("admin3") or "",
+                        "admin4": loc.get("admin4") or "",
                         "country": loc.get("country") or "",
                         "timezone": loc.get("timezone") or "",
                         "lat": round(float(loc["latitude"]), 2),
@@ -885,8 +882,6 @@ class Providers:
         weather = await self._om_fetch(loc, 3, current=True)
         cur = weather.get("current") or {}
         days = self._om_day_items(weather.get("daily") or {}, 3)
-        if not (cur or days):
-            raise RuntimeError("Open-Meteo 未返回实时天气数据")
         code = cur.get("weather_code")
         wind_dir = _deg_to_dir(cur.get("wind_direction_10m"))
         wind_speed = _num(cur.get("wind_speed_10m"))
@@ -894,10 +889,7 @@ class Providers:
         if wind_speed:
             level = f"{_beaufort(float(wind_speed))} 级"
             wind = f"{wind_dir}风 {level}" if wind_dir else level
-        return {
-            "city": loc.get("name", ""),
-            "place": loc.get("place") or loc.get("name", ""),
-            "has_realtime": bool(cur),
+        live = {
             "cond": WMO_CODES.get(code, ""),
             "temp": _num(cur.get("temperature_2m")),
             "feels": _num(cur.get("apparent_temperature")),
@@ -905,6 +897,14 @@ class Providers:
             "wind": wind,
             "pressure": _num(cur.get("pressure_msl")),
             "precip": _num(cur.get("precipitation")),
+        }
+        has_realtime = any(live.values())
+        if not (has_realtime or days):
+            raise RuntimeError("Open-Meteo 未返回实况或日预报")
+        return {
+            **live,
+            "place": loc.get("place") or loc.get("name", ""),
+            "has_realtime": has_realtime,
             "observed_at": cur.get("time") or "",
             "timezone": weather.get("timezone") or loc.get("timezone", ""),
             "today": days[0] if days else None,
@@ -924,7 +924,7 @@ class Providers:
         for i in range(min(days, max(len(dates), len(codes)))):
             date = str(at("time", i) or "")
             weekday = _weekday_of(date)
-            label = ("今日", "明天", "后天")[i] if i < 3 else weekday or f"第{i + 1}天"
+            label = _day_label(i, weekday)
             sunrise = _hm_of(at("sunrise", i))
             sunset = _hm_of(at("sunset", i))
             sun = f"日出 {sunrise or '?'} · 日落 {sunset or '?'}" if sunrise or sunset else ""
@@ -948,7 +948,6 @@ class Providers:
         if not items:
             raise RuntimeError("Open-Meteo 未返回预报数据")
         return {
-            "city": loc.get("name", ""),
             "place": loc.get("place") or loc.get("name", ""),
             "days": items,
             "source": "Open-Meteo",
@@ -994,7 +993,7 @@ class Providers:
             "source": "Open-Meteo",
         }
 
-    async def _om_rain(self, loc: dict[str, Any]) -> dict[str, Any]:
+    async def _om_hourly(self, loc: dict[str, Any]) -> dict[str, Any]:
         w = await _aget_json(
             OM_FORECAST_URL,
             {
@@ -1025,7 +1024,6 @@ class Providers:
                 }
             )
         return {
-            "city": loc.get("name", ""),
             "place": loc.get("place") or loc.get("name", ""),
             "timezone": w.get("timezone") or loc.get("timezone", ""),
             "entries": entries,
