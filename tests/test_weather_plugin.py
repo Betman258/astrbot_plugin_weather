@@ -32,7 +32,8 @@ def load_plugin():
     package = ModuleType("weather_plugin_under_test")
     package.__path__ = [str(Path(__file__).resolve().parents[1])]
     astrbot = ModuleType("astrbot")
-    astrbot.logger = logging.getLogger("weather_plugin_under_test")
+    api = ModuleType("astrbot.api")
+    api.logger = logging.getLogger("weather_plugin_under_test")
     event = ModuleType("astrbot.api.event")
     event.AstrMessageEvent = object
     event.filter = SimpleNamespace(**{kind: register(kind) for kind in registered})
@@ -44,7 +45,7 @@ def load_plugin():
     modules = {
         package.__name__: package,
         "astrbot": astrbot,
-        "astrbot.api": ModuleType("astrbot.api"),
+        "astrbot.api": api,
         "astrbot.api.event": event,
         "astrbot.api.star": star,
     }

@@ -1,16 +1,15 @@
 """城市定位、数据源调度与天气结果文本。"""
 
 import asyncio
-import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .providers import Providers, _iso_dt, _md_of
+from astrbot.api import logger
 
-logger = logging.getLogger(__name__)
+from .providers import Providers, _iso_dt, _md_of
 
 CityInput = str | dict
 
