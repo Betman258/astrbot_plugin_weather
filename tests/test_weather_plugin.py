@@ -695,3 +695,26 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("暴雨黄色预警（来源：和风天气）", current)
         self.assertIn("12:00 19°C", hourly)
         self.assertNotIn("未来2小时", hourly)
+
+    async def test_days_infers_daily_and_rejects_view_conflict(self):
+        with patch.object(
+            self.plugin.weather,
+            "query",
+            return_value={
+                "place": "北京",
+                "days": [{"label": "今天", "text": "晴", "low": 2, "high": 12}],
+                "source": "Open-Meteo",
+            },
+        ) as query:
+            inferred = await self.plugin.get_weather(self.user_a, city="北京", days=5)
+            default_daily = await self.plugin.get_weather(self.user_a, city="北京", view="daily")
+            conflict = await self.plugin.get_weather(self.user_a, city="北京", view="hourly", days=5)
+            conflict_current = await self.plugin.get_weather(self.user_a, city="北京", view="current", days=5)
+
+        self.assertIn("日预报", inferred)
+        self.assertIn("日预报", default_daily)
+        self.assertEqual(query.await_count, 2)
+        self.assertEqual(query.await_args_list[0].args[:3], ("daily", "北京", 5))
+        self.assertEqual(query.await_args_list[1].args[:3], ("daily", "北京", 7))
+        self.assertIn("days 参数仅适用于 daily", conflict)
+        self.assertIn("days 参数仅适用于 daily", conflict_current)

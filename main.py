@@ -55,29 +55,35 @@ class WeatherPlugin(Star):
 
     @filter.llm_tool(name="get_weather")
     async def get_weather(
-        self, event: AstrMessageEvent, city: str = "", view: str = "current", days: int = 7, region: str = "",
+        self, event: AstrMessageEvent, city: str = "", view: str = "", days: int | None = None, region: str = "",
     ) -> str:
-        """查询实时天气、日预报、逐小时天气或空气质量。
+        """查询天气概况、多日预报、逐小时天气或空气质量。
 
         Args:
             city(string): 城市或区县名称；若用户提到街道、地铁站或地标，请先换算为对应的市或区县。留空时优先使用个人默认城市，其次使用全局默认城市。
-            view(string): current（默认）返回实况、三天趋势和生效预警；daily 返回 3 至 10 天日预报；current 和 daily 包含月相及可用的日出日落、月出月落和紫外线指数；hourly 返回未来 24 小时逐小时温度、天气和降水，配置和风时附带可用的未来 2 小时分钟级降雨摘要；air 返回空气质量指数和数据源提供的污染物、等级与指引。
-            days(number): daily 的预报天数，3 至 10 的整数，默认 7。
+            view(string): 可选 current、daily、hourly、air。current（默认，近期概况）返回实况、今明后三天趋势与生效预警，问此刻、今天、明天、后天或预警时使用；daily 返回从今天起 3 至 10 天多日预报，问 4 天以上或下周时使用；current 和 daily 包含月相及可用的日出日落、月出月落和紫外线指数；hourly 返回未来 24 小时逐小时温度、天气和降水（配和风时含 2 小时分钟级降雨）；air 专查空气质量指数、污染物与指引（同时问天气和空气时，可先查 current，结果未含空气质量再补查 air）。
+            days(number): 多日预报天数（含今天），3 至 10 的整数，仅适用于 daily（未填 view 但传了 days 时自动按 daily 查询；单选 daily 时默认 7）。
             region(string): 所属国家、省或市。已知所属地区或用户确认候选后，将城市名和所属地区分别填入 city 和 region。
         """
-        if view == "hourly_rain":
-            view = "hourly"
-        if view not in ("current", "daily", "hourly", "air"):
-            return "请选择 current（实时天气）、daily（日预报）、hourly（逐小时天气）或 air（空气质量）。"
-        if view == "daily":
-            try:
-                count = int(days)
-                if not 3 <= count <= 10 or float(days) != count:
-                    raise ValueError
-            except (TypeError, ValueError, OverflowError):
-                return "请提供 3 至 10 之间的整数作为预报天数。"
-            return await self._query_text(event, city, view, count, region)
-        return await self._query_text(event, city, view, region=region)
+        selected = (view or "").strip()
+        if not selected:
+            selected = "daily" if days is not None else "current"
+        if selected == "hourly_rain":
+            selected = "hourly"
+        if selected not in ("current", "daily", "hourly", "air"):
+            return "请选择 current（近期概况）、daily（多日预报）、hourly（逐小时天气）或 air（空气质量）。"
+        if selected != "daily":
+            if days is not None:
+                return "days 参数仅适用于 daily（多日预报），查多天预报请省略 view 或使用 view='daily'。"
+            return await self._query_text(event, city, selected, region=region)
+        raw_days = 7 if days is None else days
+        try:
+            count = int(raw_days)
+            if not 3 <= count <= 10 or float(raw_days) != count:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            return "请提供 3 至 10 之间的整数作为预报天数。"
+        return await self._query_text(event, city, selected, count, region)
 
     @filter.llm_tool(name="set_user_city")
     async def set_user_city(
