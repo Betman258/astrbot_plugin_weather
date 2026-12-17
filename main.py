@@ -61,15 +61,13 @@ class WeatherPlugin(Star):
 
         Args:
             city(string): 城市或区县名称；若用户提到街道、地铁站或地标，请先换算为对应的市或区县。留空时优先使用个人默认城市，其次使用全局默认城市。
-            view(string): 可选 current、daily、hourly、air。current（默认，近期概况）返回实况、今明后三天趋势与生效预警，问此刻、今天、明天、后天或预警时使用；daily 返回从今天起 3 至 10 天多日预报，问 4 天以上或下周时使用；current 和 daily 包含月相及可用的日出日落、月出月落和紫外线指数；hourly 返回未来 24 小时逐小时温度、天气和降水（配和风时含 2 小时分钟级降雨）；air 专查空气质量指数、污染物与指引（同时问天气和空气时，可先查 current，结果未含空气质量再补查 air）。
-            days(number): 多日预报天数（含今天），3 至 10 的整数，仅适用于 daily（未填 view 但传了 days 时自动按 daily 查询；单选 daily 时默认 7）。
+            view(string): current（默认）返回实况、今明后三天趋势和生效预警。daily 返回从今天起的多日预报。hourly 返回未来 24 小时逐小时温度、天气和降水，和风天气可另提供未来 2 小时的分钟级降雨。air 返回空气质量指数及可用的污染物和健康指引。current 和 daily 包含月相及可用的日出日落、月出月落和紫外线指数。
+            days(number): daily 的预报天数（含今天），为 3 至 10 的整数，默认 7。提供 days 并省略 view 时使用 daily。
             region(string): 所属国家、省或市。已知所属地区或用户确认候选后，将城市名和所属地区分别填入 city 和 region。
         """
         selected = (view or "").strip()
         if not selected:
             selected = "daily" if days is not None else "current"
-        if selected == "hourly_rain":
-            selected = "hourly"
         if selected not in ("current", "daily", "hourly", "air"):
             return "请选择 current（近期概况）、daily（多日预报）、hourly（逐小时天气）或 air（空气质量）。"
         if selected != "daily":

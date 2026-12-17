@@ -521,8 +521,8 @@ class Providers:
         phase = _display_text(phase)
         moonrise = _hm_of(astro.get("moonrise") or day.get("moonrise") or "")
         moonset = _hm_of(astro.get("moonset") or day.get("moonset") or "")
-        moon = " · ".join(filter(None, (
-            phase, f"月出 {moonrise}" if moonrise else "", f"月落 {moonset}" if moonset else "",
+        moon_times = " · ".join(filter(None, (
+            f"月出 {moonrise}" if moonrise else "", f"月落 {moonset}" if moonset else "",
         )))
         uv = _num(day.get("uvIndex")) or _num(daytime.get("uvIndex")) or _num(day.get("uvIndexMax"))
         date = day.get("forecastStartTime") or ""
@@ -538,7 +538,8 @@ class Providers:
             "pop": _pct_from_frac((daytime.get("precipitation") or {}).get("probability")),
             "sun": sun,
             "uv": f"紫外线 {uv}" if uv else "",
-            "moon": moon,
+            "moon_phase": phase,
+            "moon_times": moon_times,
         }
 
     async def _qw_trend(self, lat: float, lon: float, days: int) -> list[dict[str, Any]]:

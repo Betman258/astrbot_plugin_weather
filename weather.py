@@ -47,6 +47,15 @@ class Source:
     name: str
     lookup: Callable
     fetchers: dict[str, Callable]
+    deadline_fetchers: frozenset[str] = frozenset()
+
+    async def fetch(self, kind: str, location: dict, days: int, deadline: float) -> dict:
+        fetcher = self.fetchers[kind]
+        if kind in self.deadline_fetchers:
+            # These fetchers time out their requests individually to keep completed data.
+            return await fetcher(location, deadline=deadline)
+        async with asyncio.timeout_at(deadline):
+            return await fetcher(location, days) if kind == "daily" else await fetcher(location)
 
 
 def _place_key(place: str) -> str:
@@ -82,13 +91,15 @@ def _city_and_region(city: str, region: str) -> tuple[str, str]:
         return city, ""
     explicit, separator, rest = city.partition("省")
     if separator and explicit in _CHINA_REGIONS and rest:
-        city, region = rest.lstrip(), explicit
+        city, region = rest.lstrip(), f"{explicit}省"
     else:
         for prefix in (*_REGION_ALIASES, *_MUNICIPALITIES):
             if city.startswith(prefix) and _place_key(city) != _place_key(prefix):
-                locality = city[len(prefix):].removeprefix("市").lstrip()
+                tail = city[len(prefix):]
+                locality = tail.removeprefix("市").lstrip()
                 if len(locality) > 1:
-                    city, region = locality, prefix
+                    city = locality
+                    region = f"{prefix}市" if prefix in _MUNICIPALITIES and tail.startswith("市") else prefix
                     break
     area, sep, locality = city.partition("市")
     if sep and area and locality and locality.endswith(("区", "县")):
@@ -99,6 +110,21 @@ def _city_and_region(city: str, region: str) -> tuple[str, str]:
 def _matches_region(region: str, location: dict) -> bool:
     areas = _areas(location)
     requested = _area_parts(region)
+    region_parts = _area_parts(location.get("region") or "")
+    for part in requested:
+        suffix = part[-1]
+        if suffix not in ("省", "市"):
+            continue
+        name = _place_key(part)
+        # Direct-administered municipalities may be listed in admin1.
+        admin = "admin1" if suffix == "省" or name in _MUNICIPALITIES else "admin2"
+        value = location.get(admin)
+        if value and _place_key(value) != name:
+            return False
+        labeled = {_place_key(area) for area in region_parts if area.endswith(suffix)}
+        if labeled and name not in labeled:
+            return False
+    # If the provider omits a level, use the available place names.
     area_keys = set(areas)
     if area_keys.intersection(_CHINA_REGIONS):
         area_keys.add("中国")
@@ -180,9 +206,9 @@ def _supplement_moon(entries: list, data: dict, target: dict) -> None:
             pass
     today = datetime.now(zone).date()
     for i, day in enumerate(entries):
-        if day and not day.get("moon"):
+        if day and not day.get("moon_phase"):
             target_date = _moon_day_date(day, today + timedelta(days=i))
-            day["moon"] = _moon_phase_name(target_date, zone)
+            day["moon_phase"] = _moon_phase_name(target_date, zone)
 
 
 class WeatherService:
@@ -196,7 +222,7 @@ class WeatherService:
             Source("qw", "和风天气", p._qw_lookup, {
                 "current": p._qw_realtime, "daily": p._qw_forecast,
                 "hourly": p._qw_hourly, "air": p._qw_air,
-            }),
+            }, deadline_fetchers=frozenset({"current", "hourly"})),
             Source("cn", "中国天气网", p._cn_lookup, {
                 "current": p._cn_realtime, "daily": p._cn_forecast, "air": p._cn_air,
             }),
@@ -253,6 +279,8 @@ class WeatherService:
     async def _supplement_sun(
         self, kind: str, data: dict, target: dict, region: str, deadline: float,
     ) -> None:
+        if data.get("source") == "Open-Meteo":
+            return
         days = data.get("days") or []
         # Current forecasts keep today's slot even if today's forecast is absent.
         entries = [data.get("today"), *days] if kind == "current" else days
@@ -295,8 +323,7 @@ class WeatherService:
         lookup_failed = False
         attempted = []
         for source in self.sources:
-            fetch = source.fetchers.get(kind)
-            if fetch is None:
+            if kind not in source.fetchers:
                 continue
             if loop.time() >= deadline:
                 break
@@ -318,12 +345,7 @@ class WeatherService:
             if location is None:
                 continue
             try:
-                if source.key == "qw" and kind in ("current", "hourly"):
-                    # 和风分别限制主数据和附加请求，以便超时后仍可返回已取得的数据。
-                    result = await fetch(location, deadline=deadline)
-                else:
-                    async with asyncio.timeout_at(deadline):
-                        result = await fetch(location, days) if kind == "daily" else await fetch(location)
+                result = await source.fetch(kind, location, days, deadline)
             except Exception as exc:
                 logger.debug("天气插件 %s 获取 %s 失败（%s）", source.name, kind, type(exc).__name__)
                 continue
@@ -392,7 +414,9 @@ def _day_text(day: dict) -> str:
         fields.append(f"最高 {high}°C")
     if day.get("pop"):
         fields.append(f"降水概率 {day['pop']}")
-    fields.extend(day[key] for key in ("sun", "uv", "moon") if day.get(key))
+    fields.extend(day[key] for key in ("sun", "uv") if day.get(key))
+    if moon := " · ".join(day[key] for key in ("moon_phase", "moon_times") if day.get(key)):
+        fields.append(moon)
     detail = "，".join(field for field in fields if field)
     return f"{label}：{detail}" if detail else label
 

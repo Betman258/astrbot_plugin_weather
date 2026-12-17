@@ -199,6 +199,19 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         wrong_alternate.assert_not_awaited()
         self.assertIn("城市名称", answer)
 
+    def test_explicit_province_and_city_with_same_name_match_separately(self):
+        region = "吉林省 / 吉林市"
+        candidates = (
+            (cn_location("某区", "吉林省长春市"), False),
+            ({**om_location("某区", "吉林"), "admin2": "长春"}, False),
+            (cn_location("某区", "吉林省吉林市"), True),
+            ({**om_location("某区", "吉林"), "admin2": "吉林"}, True),
+            (om_location("某区", "吉林"), True),
+        )
+        for location, expected in candidates:
+            with self.subTest(location=location):
+                self.assertEqual(weather._matches_region(region, location), expected)
+
     async def test_qualified_search_uses_only_the_known_locality(self):
         right = cn_location("朝阳区", "北京市")
 
@@ -351,7 +364,7 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
                 entries = [data["today"], *data["days"]] if kind == "current" else data["days"]
                 for i, (entry, iso_date) in enumerate(zip(entries, dates, strict=True)):
                     phase = weather._moon_phase_name(date.fromisoformat(iso_date), timezone(timedelta(hours=8)))
-                    self.assertEqual(entry["moon"], phase)
+                    self.assertEqual(entry["moon_phase"], phase)
                     self.assertIn(f"日出 07:0{i} · 日落 17:0{i}，{phase}", result)
                 self.assertEqual(request.await_count, 1)
                 params = request.await_args.args[1]
@@ -388,11 +401,24 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
             data = await service.query("daily", city, days=3)
         self.assertEqual(request.await_count, 1)
         self.assertIn("/weather/v1/daily/", request.await_args.args[0])
-        self.assertEqual(data["days"][0]["moon"], "满月 · 月出 18:05 · 月落 05:06")
+        self.assertEqual(data["days"][0]["moon_phase"], "满月")
+        self.assertEqual(data["days"][0]["moon_times"], "月出 18:05 · 月落 05:06")
         output = weather.format_result("daily", data)
         self.assertIn("紫外线 0，满月 · 月出 18:05 · 月落 05:06", output)
         self.assertIn("紫外线 4.2，蛾眉月", output)
         self.assertIn("紫外线 6，盈凸月", output)
+
+    async def test_qweather_moonrise_gets_offline_phase_when_provider_phase_is_missing(self):
+        service = weather.WeatherService("test-key", "test.invalid")
+        response = {"days": [{
+            "forecastStartTime": "2024-04-09T00:00+08:00",
+            "astro": {"sunrise": "2024-04-09T06:00+08:00", "moonrise": "2024-04-09T18:00+08:00"},
+        }]}
+        with patch.object(providers.Providers, "_qw_get", return_value=response):
+            data = await service.query("daily", om_location("北京"), days=1)
+        self.assertEqual(data["days"][0]["moon_phase"], "新月")
+        self.assertEqual(data["days"][0]["moon_times"], "月出 18:00")
+        self.assertIn("新月 · 月出 18:00", weather.format_result("daily", data))
 
     async def test_sun_supplement_keeps_existing_values_and_forecast_slots(self):
         city = cn_location("杭州", "浙江")
@@ -464,6 +490,17 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum("12～21°C" in line for line in answer.splitlines()), 10)
         self.assertEqual(answer.count("日出 07:00 · 日落 17:00"), 10)
 
+    async def test_open_meteo_missing_sun_does_not_repeat_forecast_request(self):
+        response = {"daily": {"time": ["2024-04-08", "2024-04-09", "2024-04-10"]}}
+        with (
+            patch.object(providers.Providers, "_cn_lookup", return_value=[]),
+            patch.object(providers, "_aget_json", return_value=response) as request,
+        ):
+            data = await self.plugin.weather.query("daily", om_location("伦敦"), days=3)
+        request.assert_awaited_once()
+        self.assertEqual(data["source"], "Open-Meteo")
+        self.assertTrue(all(not day.get("sun") for day in data["days"]))
+
     async def test_open_meteo_renders_uv_and_offline_moon_in_daily_and_current(self):
         dates = ["2024-04-08", "2024-04-09", "2024-04-10"]
         response = {
@@ -522,7 +559,6 @@ class WeatherPluginTests(unittest.IsolatedAsyncioTestCase):
             patch.object(providers, "_aget_json", return_value=response) as request,
         ):
             answer = await self.plugin.get_weather(self.user_a, city="上海", view="hourly")
-            self.assertEqual(answer, await self.plugin.get_weather(self.user_a, city="上海", view="hourly_rain"))
         self.assertEqual(request.await_args.args[1]["forecast_hours"], 24)
         self.assertIn("2026-12-10", answer.splitlines()[0])
         self.assertIn("Asia/Shanghai", answer.splitlines()[0])
